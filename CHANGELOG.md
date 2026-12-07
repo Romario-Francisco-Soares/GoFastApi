@@ -119,15 +119,6 @@ menores; mudanças incompatíveis serão sempre destacadas aqui.
 - CLI: comandos `help`/`--help`/`-h`, `openapi --indent`/`--pretty` e
   `routes --json`/`--out` para inspeção de rotas em texto ou JSON.
 
-### Documentação
-
-- `docs/evolucao-arquitetural-cache.md`: proposta de evolução (somente
-  documentação, sem mudança de comportamento) para uma camada de cache nativa,
-  com análise da arquitetura atual, inventário completo do Cashews
-  (`master` @ `5790733`), matriz de paridade, interfaces propostas, roadmap em
-  4 fases e backlog técnico. Referenciada no `README.md` e em
-  `docs/index.html`.
-
 ### Alterado
 
 - Hot path de roteamento: chave de rota estática como struct (sem concatenar

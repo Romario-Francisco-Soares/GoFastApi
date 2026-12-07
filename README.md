@@ -747,7 +747,6 @@ See [`loadtest/README.md`](loadtest/README.md) for flags, scenarios and optional
 
 - Software Design Document: internal specification (not distributed with the module)
 - [HTML documentation](docs/index.html): complete technical reference and comparative benchmarks vs FastAPI
-- [Native cache evolution proposal](docs/evolucao-arquitetural-cache.md): source-grounded Cashews parity analysis and a four-phase architecture for a cache layer (documentation only; no behavior change)
 - [Runnable example](cmd/server/main.go): a complete application with middleware, DI, groups, and the server
 
 ---

@@ -1023,12 +1023,10 @@ go run ./loadtest -url http://127.0.0.1:18080/items/42 -c 64 -d 10s -json</code>
         <tr><td>OAuth2/OIDC</td><td><span class="pill done">Concluído</span></td><td>JWT HS/RS, token endpoint (password/client_credentials/authorization_code/refresh), OIDC Authorization Code com PKCE, ID tokens, userinfo, revogação, introspecção, descoberta, JWKS e stores compartilhados.</td></tr>
         <tr><td>Consentimento e registro dinâmico</td><td><span class="pill done">Concluído</span></td><td>Página de consentimento embutida com CSRF e memória, RFC 7591 (<code>POST /register</code>) e RFC 7592 (GET/DELETE), com store compartilhado.</td></tr>
         <tr><td>Estado compartilhado multi-instância</td><td><span class="pill done">Concluído</span></td><td>Pacote <code>sharedstate</code> (Memory/Redis RESP), adaptadores OAuth2/OIDC, clientes/consentimentos compartilhados, rate limit e <code>Registry.Merge</code>.</td></tr>
-        <tr><td>Cache nativo (proposta)</td><td><span class="pill partial">Proposta</span></td><td>Camada de cache de aplicação em 4 fases: memória LRU+TTL, Redis, estratégias (failover/soft/early/stampede), tags e cache HTTP (ETag/If-None-Match). Análise e roadmap em <a href="evolucao-arquitetural-cache.md"><code>docs/evolucao-arquitetural-cache.md</code></a>; nenhuma mudança de comportamento nesta fase.</td></tr>
         <tr><td>Background queue durável</td><td><span class="pill missing">Ausente</span></td><td>Background tasks são in-process.</td></tr>
       </tbody></table>
       <h3>Próximas prioridades</h3>
       <ol>
-        <li>Fase 15 do cache nativo: núcleo <code>cache</code> (memória, Redis, codec JSON, métricas).</li>
         <li>Backend durável para background tasks e caches compartilhados.</li>
         <li>Heartbeat e detecção de worker bloqueado (parkeado).</li>
         <li>Compressão/extensões WebSocket (<code>permessage-deflate</code>) e heartbeat.</li>

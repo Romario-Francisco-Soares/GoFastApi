@@ -46,9 +46,36 @@ func Compression() Middleware {
 	return middleware.Compression()
 }
 
+// SecurityHeadersConfig configura cabeçalhos de segurança de resposta.
+// É um alias sobre middleware.SecurityHeadersConfig para exposição no pacote raiz.
+type SecurityHeadersConfig = middleware.SecurityHeadersConfig
+
+// SecurityHeaders aplica cabeçalhos de segurança (nosniff, frame-options,
+// referrer-policy, HSTS opcional, CSP opcional).
+// É um wrapper sobre middleware.SecurityHeaders para exposição no pacote raiz.
+func SecurityHeaders(config SecurityHeadersConfig) Middleware {
+	return middleware.SecurityHeaders(config)
+}
+
 // Timeout limita o tempo de execução de um handler.
 // Se o handler não finalizar dentro do tempo limite, retorna 503 Service Unavailable.
 // É um wrapper sobre middleware.Timeout para exposição no pacote raiz.
 func Timeout(d time.Duration) Middleware {
 	return middleware.Timeout(d)
+}
+
+// ConcurrencyLimit limita o número de requisições concorrentes. Aplicado a uma
+// rota ou grupo, o limite é independente por destino:
+//
+//	group.Use(gofast.ConcurrencyLimit(4))
+//
+// É um wrapper sobre middleware.ConcurrencyLimit para exposição no pacote raiz.
+func ConcurrencyLimit(limit int) Middleware {
+	return middleware.ConcurrencyLimit(limit)
+}
+
+// MaxConnections limita o número total de conexões ativas.
+// É um wrapper sobre middleware.MaxConnections para exposição no pacote raiz.
+func MaxConnections(max int) Middleware {
+	return middleware.MaxConnections(max)
 }

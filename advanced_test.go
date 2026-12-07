@@ -185,7 +185,9 @@ func TestStaticMountServesFilesAndPreventsTraversal(t *testing.T) {
 		t.Fatal(err)
 	}
 	app := New()
-	app.Mount("/static", NewStaticFiles(dir))
+	static := NewStaticFiles(dir)
+	t.Cleanup(func() { _ = static.Close() })
+	app.Mount("/static", static)
 	client := NewTestClient(app)
 	defer client.Close()
 	resp, err := client.Get("/static/hello.txt")

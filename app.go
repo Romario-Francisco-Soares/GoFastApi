@@ -23,6 +23,7 @@ import (
 
 	"github.com/Romario-Francisco-Soares/GoFastApi/hotreload"
 	"github.com/Romario-Francisco-Soares/GoFastApi/middleware"
+	"github.com/Romario-Francisco-Soares/GoFastApi/observability"
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
 )
@@ -48,6 +49,16 @@ type App struct {
 	redocURL            string
 	healthManager       *HealthManager
 	otel                *OTelManager
+	metrics             *observability.Registry
+	metricsEnabled      bool
+	metricsRouteEnabled bool
+	metricsPath         string
+	metricsPathSet      bool
+	tracingEnabled      bool
+	spanExporter        SpanExporter
+	otlpMetricsExporter *OTLPExporter
+	pprofEnabled        bool
+	pprofPath           string
 	cli                 *CLI
 	di                  *DIContainer // Container DI por instância de App (não global)
 	serverMu            sync.Mutex
@@ -142,6 +153,32 @@ func Description(d string) Option {
 	return func(a *App) { a.description = d }
 }
 
+// OpenAPIURL define o caminho do documento OpenAPI. String vazia desabilita
+// apenas a rota; a geração do schema continua disponível via App.OpenAPI().
+func OpenAPIURL(path string) Option {
+	return func(a *App) { a.openapiURL = path }
+}
+
+// DocsURL define o caminho do Swagger UI. String vazia desabilita a página.
+func DocsURL(path string) Option {
+	return func(a *App) { a.docsURL = path }
+}
+
+// RedocURL define o caminho do ReDoc. String vazia desabilita a página.
+func RedocURL(path string) Option {
+	return func(a *App) { a.redocURL = path }
+}
+
+// DisableDocs desabilita /openapi.json, /docs e /redoc. Recomendado em
+// produção quando a documentação não deve ser exposta publicamente.
+func DisableDocs() Option {
+	return func(a *App) {
+		a.openapiURL = ""
+		a.docsURL = ""
+		a.redocURL = ""
+	}
+}
+
 // New cria uma nova instância do App.
 func New(opts ...Option) *App {
 	a := &App{
@@ -153,18 +190,20 @@ func New(opts ...Option) *App {
 		dependencyOverrides: make(map[interface{}]interface{}),
 		state:               NewState(),
 		title:               "GoFastAPI",
-		version:             "0.1.0",
+		version:             FrameworkVersion,
 		description:         "",
 		openapiURL:          "/openapi.json",
 		docsURL:             "/docs",
 		redocURL:            "/redoc",
 		healthManager:       NewHealthManager(),
-		otel:                NewOTelManager(TelemetryConfig{}, slog.Default()),
+		metricsPath:         "/metrics",
+		pprofPath:           "/debug/pprof",
 		di:                  NewDIContainer(), // DI container por instância de App
 	}
 	for _, opt := range opts {
 		opt(a)
 	}
+	a.initObservability()
 	a.setup()
 	return a
 }
@@ -187,6 +226,12 @@ func (a *App) setup() {
 			return NewHTMLResponse(redocHTML(a.title, a.openapiURL)), nil
 		}, RouteOption{ExcludeInSchema: true})
 	}
+
+	// Rota Prometheus (opt-in via WithMetrics).
+	a.setupMetrics()
+
+	// Endpoints de profiling (opt-in via WithPprof).
+	a.setupPprof()
 
 	// Rotas de health check
 	a.GET("/health/live", func(ctx *Context) (any, error) {
@@ -385,8 +430,17 @@ func (a *App) DependencyOverride(original, replacement interface{}) {
 // Handler retorna o http.Handler para interoperação com net/http.
 // Middlewares globais são aplicados APENAS uma vez aqui pelo Router.
 func (a *App) Handler() http.Handler {
+	return a.handlerWithLogger(slog.Default())
+}
+
+// handlerWithLogger monta o handler com recovery usando o logger fornecido.
+func (a *App) handlerWithLogger(logger *slog.Logger) http.Handler {
 	a.prepareRouter(a.router)
-	return middleware.Recovery(slog.Default())(a.router.Handler(a.middleware))
+	handler := a.router.Handler(a.middleware)
+	if a.instrumentationEnabled() {
+		handler = a.instrumentationMiddleware()(handler)
+	}
+	return middleware.Recovery(logger)(handler)
 }
 
 // prepareRouter injeta o container DI e o tratador de erros em todas as rotas,
@@ -451,13 +505,21 @@ func (a *App) State() *State { return a.state }
 func (a *App) OpenAPI() *OpenAPIDocument {
 	doc := NewOpenAPIDocument(a.title, a.version, a.description)
 	doc.Servers = []Server{{URL: "/"}}
-	doc.Paths = a.router.OpenAPIPaths()
 
-	// Adicionar security schemes se existirem
-	if a.openAPIDoc != nil && a.openAPIDoc.Components != nil && len(a.openAPIDoc.Components.SecuritySchemes) > 0 {
+	registry := newSchemaRegistry()
+	doc.Paths = a.router.openAPIPathsWithRegistry(registry)
+	registry.ensureValidationSchemas()
+
+	var securitySchemes map[string]SecurityScheme
+	if a.openAPIDoc != nil && a.openAPIDoc.Components != nil {
+		securitySchemes = a.openAPIDoc.Components.SecuritySchemes
+	}
+
+	schemas := registry.schemasSnapshot()
+	if len(schemas) > 0 || len(securitySchemes) > 0 {
 		doc.Components = &Components{
-			Schemas:         make(map[string]any),
-			SecuritySchemes: a.openAPIDoc.Components.SecuritySchemes,
+			Schemas:         schemas,
+			SecuritySchemes: securitySchemes,
 		}
 	}
 
@@ -474,6 +536,7 @@ func (a *App) OpenAPI() *OpenAPIDocument {
 func (a *App) Run(cfg ServerConfig) error {
 	a.stopOnce = sync.Once{}
 	a.stopErr = nil
+	cfg = normalizeServerConfig(cfg)
 	a.serverConfig = &cfg
 
 	// Configurar logging
@@ -586,11 +649,14 @@ func (a *App) Run(cfg ServerConfig) error {
 	}
 
 	// Construir o handler com todos os middlewares (apenas uma vez)
-	originalHandler := a.Handler()
+	originalHandler := a.handlerWithLogger(logger)
 	wrappedHandler := originalHandler
 	for i := len(autoMiddleware) - 1; i >= 0; i-- {
 		wrappedHandler = autoMiddleware[i](wrappedHandler)
 	}
+	// Guarda externa: panics em middleware automático (fora do recovery do
+	// router) também resultam em 500 isolado por requisição.
+	wrappedHandler = middleware.Recovery(logger)(wrappedHandler)
 
 	// Worker filho: cada processo executa seus próprios hooks de startup.
 	if os.Getenv("GOFAST_WORKER") == "1" {
@@ -659,29 +725,13 @@ func (a *App) runWithHotReload(cfg ServerConfig, handler http.Handler, logger *s
 
 // runSingle inicia um único processo servidor (modo padrão, Workers == 1).
 func (a *App) runSingle(cfg ServerConfig, handler http.Handler, logger *slog.Logger) error {
-	srv := &http.Server{
-		Handler: handler, ReadTimeout: cfg.ReadTimeout, ReadHeaderTimeout: cfg.ReadHeaderTimeout,
-		WriteTimeout: cfg.WriteTimeout, IdleTimeout: cfg.IdleTimeout, MaxHeaderBytes: cfg.MaxHeaderBytes,
-	}
+	cfg = normalizeServerConfig(cfg)
+	srv := newHTTPServer(cfg, handler, logger)
 	h2Handler, err := configureHTTP2(srv, handler, cfg)
 	if err != nil {
 		return fmt.Errorf("failed to configure HTTP/2 server: %w", err)
 	}
 	srv.Handler = h2Handler
-	srv.SetKeepAlivesEnabled(!cfg.DisableKeepAlives)
-	if cfg.MaxConnections > 0 {
-		var active int64
-		srv.ConnState = func(conn net.Conn, state http.ConnState) {
-			switch state {
-			case http.StateNew:
-				if atomic.AddInt64(&active, 1) > int64(cfg.MaxConnections) {
-					_ = conn.Close()
-				}
-			case http.StateClosed, http.StateHijacked:
-				atomic.AddInt64(&active, -1)
-			}
-		}
-	}
 	ln, err := a.createListener(cfg)
 	if err != nil {
 		return err
@@ -700,10 +750,7 @@ func (a *App) runSingle(cfg ServerConfig, handler http.Handler, logger *slog.Log
 		go a.setupSignalHandler(srv, cfg, logger)
 	}
 	logger.Info("GoFastAPI server starting", "addr", ln.Addr().String(), "workers", 1)
-	err = srv.Serve(ln) // Run bloqueia até Shutdown ou erro fatal.
-	if err == http.ErrServerClosed {
-		err = nil
-	}
+	err = classifyServeError(srv.Serve(ln)) // Run bloqueia até Shutdown ou erro fatal.
 	a.healthManager.SetReady(false)
 	stopCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownHooksTimeout)
 	defer cancel()
@@ -866,25 +913,18 @@ func (a *App) serveWorker(cfg ServerConfig, handler http.Handler, logger *slog.L
 				go func() {
 					ctx, cancel := context.WithTimeout(context.Background(), cfg.GracefulTimeout)
 					defer cancel()
-					_ = srv.Shutdown(ctx)
+					_ = shutdownHTTPServer(ctx, srv, logger)
 				}()
 			}
 		})
 	}
-	srv = &http.Server{
-		Handler:           workerHandler,
-		ReadTimeout:       cfg.ReadTimeout,
-		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
-		WriteTimeout:      cfg.WriteTimeout,
-		IdleTimeout:       cfg.IdleTimeout,
-		MaxHeaderBytes:    cfg.MaxHeaderBytes,
-	}
+	cfg = normalizeServerConfig(cfg)
+	srv = newHTTPServer(cfg, workerHandler, logger)
 	h2Handler, h2Err := configureHTTP2(srv, workerHandler, cfg)
 	if h2Err != nil {
 		return fmt.Errorf("gofastapi worker: cannot configure HTTP/2: %w", h2Err)
 	}
 	srv.Handler = h2Handler
-	srv.SetKeepAlivesEnabled(!cfg.DisableKeepAlives)
 
 	done := make(chan error, 1)
 	var closeOnce sync.Once
@@ -894,8 +934,10 @@ func (a *App) serveWorker(cfg ServerConfig, handler http.Handler, logger *slog.L
 		logger.Info("gofastapi worker serving",
 			"worker", os.Getenv("GOFAST_WORKER_ID"),
 			"addr", ln.Addr().String())
-		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
-			done <- err
+		if err := srv.Serve(ln); err != nil {
+			if classified := classifyServeError(err); classified != nil {
+				done <- classified
+			}
 		}
 		closeDone()
 	}()
@@ -956,7 +998,7 @@ func (a *App) setupWorkerSignalHandler(srv *http.Server, cfg ServerConfig, logge
 		ctx, cancel := context.WithTimeout(context.Background(), cfg.GracefulTimeout)
 		defer cancel()
 
-		if err := srv.Shutdown(ctx); err != nil {
+		if err := shutdownHTTPServer(ctx, srv, logger); err != nil {
 			logger.Error("gofastapi worker shutdown error", "error", err)
 			done <- err
 		}
@@ -1141,7 +1183,7 @@ func (a *App) setupSignalHandler(srv *http.Server, cfg ServerConfig, logger *slo
 		ctx, cancel := context.WithTimeout(context.Background(), cfg.GracefulTimeout)
 		defer cancel()
 
-		if err := srv.Shutdown(ctx); err != nil {
+		if err := shutdownHTTPServer(ctx, srv, logger); err != nil {
 			logger.Error("GoFastAPI shutdown error", "error", err)
 		}
 
@@ -1166,20 +1208,26 @@ func (a *App) Serve(ctx context.Context, l net.Listener) error {
 		return err
 	}
 	a.healthManager.SetReady(true)
-	srv := &http.Server{Handler: a.Handler()}
+	cfg := DefaultServerConfig()
+	if a.serverConfig != nil {
+		cfg = *a.serverConfig
+	}
+	cfg = normalizeServerConfig(cfg)
+	logger := slog.Default()
+	if cfg.Logger != nil {
+		logger = cfg.Logger
+	}
+	srv := newHTTPServer(cfg, a.handlerWithLogger(logger), logger)
 	a.serverMu.Lock()
 	a.server = srv
 	a.serverMu.Unlock()
 	go func() {
 		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.GracefulTimeout)
 		defer cancel()
 		_ = a.Shutdown(shutdownCtx)
 	}()
-	err := srv.Serve(l)
-	if err == http.ErrServerClosed {
-		err = nil
-	}
+	err := classifyServeError(srv.Serve(l))
 	if stopErr := a.runStopHooks(context.Background()); err == nil {
 		err = stopErr
 	}
@@ -1196,7 +1244,7 @@ func (a *App) Shutdown(ctx context.Context) error {
 	a.serverMu.Unlock()
 	var shutdownErr error
 	if srv != nil {
-		shutdownErr = srv.Shutdown(ctx)
+		shutdownErr = shutdownHTTPServer(ctx, srv, slog.Default())
 	}
 	stopErr := a.runStopHooks(ctx)
 	if shutdownErr != nil {
@@ -1213,12 +1261,29 @@ type RouteOption struct {
 	Description     string
 	OperationID     string
 	Responses       map[string]any
+	ResponseModels  map[int]any
 	Deprecated      bool
 	IncludeInSchema bool
 	ExcludeInSchema bool
 	ResponseModel   any
 	Dependencies    []Depends
 	Security        []SecurityRequirement
+}
+
+// ResponseModel declara o modelo tipado da resposta de sucesso da rota.
+// O schema é gerado automaticamente a partir do tipo Go.
+func ResponseModel(model any) RouteOption {
+	return RouteOption{ResponseModel: model}
+}
+
+// ResponseModels declara modelos tipados por status HTTP (ex.: 200, 201, 404).
+func ResponseModels(models map[int]any) RouteOption {
+	return RouteOption{ResponseModels: models}
+}
+
+// ResponseFor declara o modelo tipado de um status HTTP específico.
+func ResponseFor(status int, model any) RouteOption {
+	return RouteOption{ResponseModels: map[int]any{status: model}}
 }
 
 // IncludeOption configura a inclusão de um router.
@@ -1436,10 +1501,16 @@ func NewOpenAPIDocument(title, version, description string) *OpenAPIDocument {
 
 // swaggerUIHTML gera o HTML do Swagger UI.
 func swaggerUIHTML(title, openapiURL string) string {
-	return `<!DOCTYPE html><html><head><title>` + title + ` - Swagger UI</title><link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css"></head><body><div id="swagger-ui"></div><script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script><script>const ui = SwaggerUIBundle({url: "` + openapiURL + `", dom_id: '#swagger-ui', presets: [SwaggerUIBundle.presets.apis], layout: "StandaloneLayout"})</script></body></html>`
+	return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>` + title + ` - Swagger UI</title>` +
+		`<meta name="referrer" content="no-referrer">` +
+		`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://unpkg.com; style-src 'unsafe-inline' https://unpkg.com; img-src https://unpkg.com data:; font-src https://unpkg.com; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">` +
+		`<link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css"></head><body><div id="swagger-ui"></div><script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script><script>const ui = SwaggerUIBundle({url: "` + openapiURL + `", dom_id: '#swagger-ui', presets: [SwaggerUIBundle.presets.apis], layout: "StandaloneLayout"})</script></body></html>`
 }
 
 // redocHTML gera o HTML do ReDoc.
 func redocHTML(title, openapiURL string) string {
-	return `<!DOCTYPE html><html><head><title>` + title + ` - ReDoc</title><style>body {margin: 0;padding: 0;}redoc {display: block;height: 100vh;}</style></head><body><redoc spec-url="` + openapiURL + `"></redoc><script src="https://unpkg.com/redoc@next/bundles/redoc.standalone.js"></script></body></html>`
+	return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>` + title + ` - ReDoc</title>` +
+		`<meta name="referrer" content="no-referrer">` +
+		`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src https://unpkg.com; style-src 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src https://unpkg.com data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">` +
+		`<style>body {margin: 0;padding: 0;}redoc {display: block;height: 100vh;}</style></head><body><redoc spec-url="` + openapiURL + `"></redoc><script src="https://unpkg.com/redoc@next/bundles/redoc.standalone.js"></script></body></html>`
 }

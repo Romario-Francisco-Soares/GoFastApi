@@ -2,12 +2,15 @@ package gofast
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/textproto"
 	"net/url"
+	"strings"
 )
 
 // TestClient é um cliente HTTP de integração sobre httptest.Server. Ele usa
@@ -80,9 +83,22 @@ func (c *TestClient) PostForm(path string, values url.Values) (*http.Response, e
 	return c.Do(req)
 }
 
-// PostMultipart envia campos e arquivos multipart. O map de arquivos associa
-// o nome do campo ao nome do arquivo e ao conteúdo.
+// PostMultipart envia campos e um arquivo por campo multipart. O map de
+// arquivos associa o nome do campo ao arquivo. Para múltiplos arquivos no mesmo
+// campo, use PostMultipartFiles.
 func (c *TestClient) PostMultipart(path string, fields map[string]string, files map[string]TestFile) (*http.Response, error) {
+	if len(files) == 0 {
+		return c.PostMultipartFiles(path, fields, nil)
+	}
+	multi := make(map[string][]TestFile, len(files))
+	for field, file := range files {
+		multi[field] = []TestFile{file}
+	}
+	return c.PostMultipartFiles(path, fields, multi)
+}
+
+// PostMultipartFiles envia campos e múltiplos arquivos por campo multipart.
+func (c *TestClient) PostMultipartFiles(path string, fields map[string]string, files map[string][]TestFile) (*http.Response, error) {
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	for key, value := range fields {
@@ -90,13 +106,28 @@ func (c *TestClient) PostMultipart(path string, fields map[string]string, files 
 			return nil, err
 		}
 	}
-	for field, file := range files {
-		part, err := writer.CreateFormFile(field, file.Filename)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := part.Write(file.Content); err != nil {
-			return nil, err
+	for field, list := range files {
+		for _, file := range list {
+			if file.ContentType == "" {
+				part, err := writer.CreateFormFile(field, file.Filename)
+				if err != nil {
+					return nil, err
+				}
+				if _, err := part.Write(file.Content); err != nil {
+					return nil, err
+				}
+				continue
+			}
+			header := make(textproto.MIMEHeader)
+			header.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, escapeMultipartQuotes(field), escapeMultipartQuotes(file.Filename)))
+			header.Set("Content-Type", file.ContentType)
+			part, err := writer.CreatePart(header)
+			if err != nil {
+				return nil, err
+			}
+			if _, err := part.Write(file.Content); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := writer.Close(); err != nil {
@@ -110,8 +141,15 @@ func (c *TestClient) PostMultipart(path string, fields map[string]string, files 
 	return c.Do(req)
 }
 
-// TestFile descreve um arquivo enviado por PostMultipart.
+// escapeMultipartQuotes escapa aspas e barras em parâmetros de formulário.
+func escapeMultipartQuotes(value string) string {
+	value = strings.ReplaceAll(value, `\`, `\\`)
+	return strings.ReplaceAll(value, `"`, `\"`)
+}
+
+// TestFile descreve um arquivo enviado por PostMultipart ou PostMultipartFiles.
 type TestFile struct {
-	Filename string
-	Content  []byte
+	Filename    string
+	Content     []byte
+	ContentType string
 }

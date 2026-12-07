@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Vulnerabilidade de segurança
+    url: https://github.com/Romario-Francisco-Soares/GoFastApi/security/advisories/new
+    about: Reporte vulnerabilidades em privado. Não abra issue pública.
+  - name: Documentação técnica
+    url: https://romario-francisco-soares.github.io/GoFastApi/
+    about: Referência completa, guias e benchmarks.
+  - name: Discussões e dúvidas
+    url: https://github.com/Romario-Francisco-Soares/GoFastApi/discussions
+    about: Perguntas de uso, ideias e conversas abertas.

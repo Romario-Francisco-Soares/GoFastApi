@@ -1,0 +1,73 @@
+name: Feature request
+description: Proponha uma API, integração ou melhoria de documentação
+title: "[feat] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Descreva o problema antes da solução. Propostas alinhadas ao escopo do
+        projeto (paridade com FastAPI, servidor de produção, DX idiomático em Go)
+        têm prioridade.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Qual problema isso resolve?
+      description: Contexto de uso e limitação atual.
+      placeholder: Hoje preciso de..., mas o GoFastAPI não oferece...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Solução proposta
+      description: API, comportamento e exemplos de uso.
+      render: go
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternativas consideradas
+      description: Workarounds, bibliotecas externas ou mudanças de design.
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Área
+      options:
+        - Roteamento / grupos
+        - Context / binding / validação
+        - DI
+        - Middleware
+        - OpenAPI / docs
+        - Servidor / workers / TLS
+        - Sessões / segurança
+        - WebSocket / streaming
+        - Observabilidade
+        - CLI / config / hot reload
+        - Testes / benchmarks
+        - Documentação
+        - Outro
+    validations:
+      required: true
+
+  - type: dropdown
+    id: breaking
+    attributes:
+      label: Impacto de compatibilidade
+      options:
+        - Aditivo (não quebra código existente)
+        - Pode quebrar código existente
+        - Não sei
+    validations:
+      required: true
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Contexto adicional
+      description: Links, referências de outros frameworks ou medições.

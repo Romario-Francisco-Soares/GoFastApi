@@ -7,6 +7,12 @@ import (
 )
 
 // CORSConfig configura o middleware de CORS (Cross-Origin Resource Sharing).
+//
+// Segurança por padrão:
+//   - AllowOrigins vazio não permite nenhuma origem (fail closed).
+//   - O curinga "*" só vale sem AllowCredentials. Com credenciais, "*" é
+//     ignorado e somente as origens explícitas são aceitas, pois refletir
+//     qualquer origem com cookies habilitaria CSRF/CORS bypass.
 type CORSConfig struct {
 	AllowOrigins     []string
 	AllowMethods     []string
@@ -21,7 +27,7 @@ type CORSConfig struct {
 // refletida e Vary: Origin é adicionado.
 func CORS(config CORSConfig) func(http.Handler) http.Handler {
 	origins := make(map[string]struct{}, len(config.AllowOrigins))
-	allowAll := len(config.AllowOrigins) == 0
+	allowAll := false
 	for _, origin := range config.AllowOrigins {
 		origin = strings.TrimSpace(origin)
 		if origin == "*" {
@@ -30,6 +36,12 @@ func CORS(config CORSConfig) func(http.Handler) http.Handler {
 			origins[origin] = struct{}{}
 		}
 	}
+	if config.AllowCredentials && allowAll {
+		// Fail closed: wildcard não pode ser combinado com credenciais.
+		allowAll = false
+	}
+	// Sem AllowOrigins e sem curinga, nenhuma origem é aceita (fail closed).
+	originAware := allowAll || len(origins) > 0
 
 	methods := config.AllowMethods
 	if len(methods) == 0 {
@@ -70,6 +82,11 @@ func CORS(config CORSConfig) func(http.Handler) http.Handler {
 			if origin == "" {
 				next.ServeHTTP(w, r)
 				return
+			}
+			// A resposta depende da origem (mesmo quando negada), então caches
+			// precisam variar por Origin para não servir headers de outra origem.
+			if originAware {
+				addVary(w.Header(), "Origin")
 			}
 
 			_, exact := origins[origin]
@@ -132,6 +149,9 @@ func CORS(config CORSConfig) func(http.Handler) http.Handler {
 				if config.MaxAge > 0 {
 					w.Header().Set("Access-Control-Max-Age", strconv.Itoa(config.MaxAge))
 				}
+				// Preflight também varia conforme método/headers requisitados.
+				addVary(w.Header(), "Access-Control-Request-Method")
+				addVary(w.Header(), "Access-Control-Request-Headers")
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}

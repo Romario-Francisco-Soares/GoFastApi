@@ -32,11 +32,13 @@ const (
 
 // MediaType constants.
 const (
-	MediaTypeJSON   = "application/json"
-	MediaTypeHTML   = "text/html"
-	MediaTypeText   = "text/plain"
-	MediaTypeXML    = "application/xml"
-	MediaTypeStream = "text/event-stream"
+	MediaTypeJSON      = "application/json"
+	MediaTypeHTML      = "text/html"
+	MediaTypeText      = "text/plain"
+	MediaTypeXML       = "application/xml"
+	MediaTypeStream    = "text/event-stream"
+	MediaTypeForm      = "application/x-www-form-urlencoded"
+	MediaTypeMultipart = "multipart/form-data"
 )
 
 // Response é a interface para respostas HTTP.
@@ -135,6 +137,7 @@ func NewFileResponse(path, mediaType, filename string, headers map[string]string
 }
 
 func (r *FileResponse) Render(w http.ResponseWriter) error {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	for k, v := range r.headers {
 		w.Header().Set(k, v)
 	}

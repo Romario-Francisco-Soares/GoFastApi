@@ -1,0 +1,37 @@
+{
+  "go_version": "1.26.11",
+  "benchmarks": {
+    "BenchmarkDI_Request": {
+      "bytes_per_op": 32,
+      "allocs_per_op": 1
+    },
+    "BenchmarkDI_Singleton": {
+      "bytes_per_op": 32,
+      "allocs_per_op": 1
+    },
+    "BenchmarkDI_Transient": {
+      "bytes_per_op": 80,
+      "allocs_per_op": 3
+    },
+    "BenchmarkServeDynamic": {
+      "bytes_per_op": 328,
+      "allocs_per_op": 6
+    },
+    "BenchmarkServeJSON": {
+      "bytes_per_op": 832,
+      "allocs_per_op": 20
+    },
+    "BenchmarkServeJSONBody": {
+      "bytes_per_op": 1657,
+      "allocs_per_op": 26
+    },
+    "BenchmarkServeQueryParams": {
+      "bytes_per_op": 1368,
+      "allocs_per_op": 33
+    },
+    "BenchmarkServeStatic": {
+      "bytes_per_op": 296,
+      "allocs_per_op": 5
+    }
+  }
+}

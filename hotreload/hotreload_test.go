@@ -75,25 +75,40 @@ func TestHotReloader_DetectsFileChange(t *testing.T) {
 	}
 	defer reloader.Stop()
 
-	// Aguardar o leitor inicializar (pegar mtime inicial)
-	time.Sleep(100 * time.Millisecond)
+	// Aguardar a varredura inicial registrar o mtime do arquivo (sem sleep fixo).
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		reloader.mu.RLock()
+		_, registered := reloader.lastChange[testFile]
+		reloader.mu.RUnlock()
+		if registered {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timeout aguardando a varredura inicial registrar o arquivo")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 
 	// Modificar o arquivo
 	if err := os.WriteFile(testFile, []byte("package main\n\nfunc main() {}\n"), 0644); err != nil {
 		t.Fatalf("Failed to modify test file: %v", err)
 	}
 
-	// Aguardar o watcher detectar a mudança
-	time.Sleep(200 * time.Millisecond)
+	// Aguardar o watcher sinalizar a reinicialização (determinístico).
+	select {
+	case <-reloader.RestartRequested():
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout aguardando detecção da mudança")
+	}
 
 	// Verificar que a mudança foi detectada (última mudança atualizada)
 	reloader.mu.RLock()
-	lastChange, exists := reloader.lastChange[testFile]
+	_, exists := reloader.lastChange[testFile]
 	reloader.mu.RUnlock()
 	if !exists {
 		t.Fatal("lastChange should contain the test file after detection")
 	}
-	_ = lastChange // evitar variável não utilizada
 }
 
 func TestHotReloader_IgnoreNonGoFiles(t *testing.T) {

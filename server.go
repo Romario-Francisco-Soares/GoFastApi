@@ -11,9 +11,6 @@ import (
 	"os"
 	"sync"
 	"time"
-
-	"golang.org/x/net/http2"
-	"golang.org/x/net/http2/h2c"
 )
 
 // ServerConfig configura o servidor de produção (equivalente às configurações do Uvicorn).
@@ -56,6 +53,9 @@ type ServerConfig struct {
 	MaxWorkerRestarts   int
 
 	// HTTP
+	// ReadTimeout/WriteTimeout vazios (0) desabilitam o timeout, necessário
+	// para SSE/streaming/WebSocket; ReadHeaderTimeout, IdleTimeout e
+	// MaxHeaderBytes recebem defaults seguros quando zerados.
 	ReadTimeout       time.Duration
 	ReadHeaderTimeout time.Duration
 	WriteTimeout      time.Duration
@@ -143,13 +143,32 @@ func DefaultServerConfig() ServerConfig {
 
 // ProductionServer é o servidor de produção integrado.
 type ProductionServer struct {
-	cfg      *ServerConfig
-	app      *App
-	server   *http.Server
-	listener net.Listener
-	running  bool
-	mu       sync.RWMutex
-	shutdown chan struct{}
+	cfg          *ServerConfig
+	app          *App
+	server       *http.Server
+	listener     net.Listener
+	running      bool
+	mu           sync.RWMutex
+	shutdown     chan struct{}
+	shutdownOnce sync.Once
+}
+
+// logger retorna o logger configurado (ou o padrão).
+func (s *ProductionServer) logger() *slog.Logger {
+	if s.cfg != nil {
+		if s.cfg.Logger != nil {
+			return s.cfg.Logger
+		}
+		if s.cfg.ErrorLogger != nil {
+			return s.cfg.ErrorLogger
+		}
+	}
+	return slog.Default()
+}
+
+// signalShutdown fecha o canal de shutdown exatamente uma vez.
+func (s *ProductionServer) signalShutdown() {
+	s.shutdownOnce.Do(func() { close(s.shutdown) })
 }
 
 // NewProductionServer cria um novo servidor de produção.
@@ -168,6 +187,7 @@ func (s *ProductionServer) Start() error {
 		s.mu.Unlock()
 		return fmt.Errorf("server already running")
 	}
+	*s.cfg = normalizeServerConfig(*s.cfg)
 
 	// Validar HTTP/2 e h2C: são mutuamente exclusivos
 	if s.cfg.HTTP2 && s.cfg.H2C {
@@ -208,15 +228,15 @@ func (s *ProductionServer) Start() error {
 		return err
 	}
 
-	s.listener = ln
-
 	// Configurar TLS se fornecido
-	handler := s.app.Handler()
+	logger := s.logger()
+	handler := s.app.handlerWithLogger(logger)
 	var tlsConfig *tls.Config
 
 	if s.cfg.CertFile != "" && s.cfg.KeyFile != "" {
 		cert, err := tls.LoadX509KeyPair(s.cfg.CertFile, s.cfg.KeyFile)
 		if err != nil {
+			_ = ln.Close()
 			s.mu.Lock()
 			s.running = false
 			s.mu.Unlock()
@@ -288,6 +308,7 @@ func (s *ProductionServer) Start() error {
 		if s.cfg.ClientCAFile != "" {
 			clientCA, err := os.ReadFile(s.cfg.ClientCAFile)
 			if err != nil {
+				_ = ln.Close()
 				s.mu.Lock()
 				s.running = false
 				s.mu.Unlock()
@@ -303,30 +324,24 @@ func (s *ProductionServer) Start() error {
 	}
 
 	// Criar o servidor HTTP com configurações completas
-	s.server = &http.Server{
-		Handler:           handler,
-		ReadTimeout:       s.cfg.ReadTimeout,
-		ReadHeaderTimeout: s.cfg.ReadHeaderTimeout,
-		WriteTimeout:      s.cfg.WriteTimeout,
-		IdleTimeout:       s.cfg.IdleTimeout,
-		MaxHeaderBytes:    s.cfg.MaxHeaderBytes,
-	}
+	srv := newHTTPServer(*s.cfg, handler, logger)
 
 	// Configurar HTTP/2 se solicitado
-	if s.cfg.H2C {
-		handler = h2c.NewHandler(handler, &http2.Server{})
-		s.server.Handler = handler
+	h2Handler, err := configureHTTP2(srv, handler, *s.cfg)
+	if err != nil {
+		_ = ln.Close()
+		s.mu.Lock()
+		s.running = false
+		s.mu.Unlock()
+		return fmt.Errorf("failed to configure HTTP/2 server: %w", err)
 	}
-	if s.cfg.HTTP2 || s.cfg.H2C {
-		if err := http2.ConfigureServer(s.server, &http2.Server{}); err != nil {
-			s.mu.Lock()
-			s.running = false
-			s.mu.Unlock()
-			return fmt.Errorf("failed to configure HTTP/2 server: %w", err)
-		}
-	}
+	srv.Handler = h2Handler
 
+	s.mu.Lock()
+	s.server = srv
+	s.listener = ln
 	s.running = true
+	s.mu.Unlock()
 
 	// Executar servidor em goroutine
 	go func() {
@@ -336,14 +351,16 @@ func (s *ProductionServer) Start() error {
 		} else if s.cfg.H2C {
 			proto = "h2c (cleartext)"
 		}
-		slog.Info("GoFastAPI server starting", "addr", s.cfg.Addr, "workers", s.cfg.Workers, "protocol", proto)
-		if err := s.server.Serve(ln); err != nil && err != http.ErrServerClosed {
-			slog.Error("GoFastAPI server error", "error", err)
+		logger.Info("GoFastAPI server starting", "addr", s.cfg.Addr, "workers", s.cfg.Workers, "protocol", proto)
+		if err := srv.Serve(ln); err != nil {
+			if classified := classifyServeError(err); classified != nil {
+				logger.Error("GoFastAPI server error", "error", classified)
+			}
 		}
 		s.mu.Lock()
 		s.running = false
 		s.mu.Unlock()
-		close(s.shutdown)
+		s.signalShutdown()
 	}()
 
 	return nil
@@ -351,52 +368,48 @@ func (s *ProductionServer) Start() error {
 
 // Stop para o servidor gracefulmente com drain.
 func (s *ProductionServer) Stop() error {
-	s.mu.Lock()
-	if !s.running {
-		s.mu.Unlock()
-		return nil
+	timeout := s.cfg.GracefulTimeout
+	if timeout <= 0 {
+		timeout = defaultGracefulTimeout
 	}
-	s.mu.Unlock()
-
-	ctx, cancel := context.WithTimeout(context.Background(), s.cfg.GracefulTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
 	return s.Shutdown(ctx)
 }
 
-// Shutdown realiza o desligamento graceful do servidor.
+// Shutdown realiza o desligamento graceful do servidor. É idempotente: chamadas
+// repetidas não fecham o canal de shutdown duas vezes e Wait sempre retorna.
 func (s *ProductionServer) Shutdown(ctx context.Context) error {
+	defer s.signalShutdown()
+
 	s.mu.Lock()
-	if !s.running {
-		s.mu.Unlock()
-		return nil
-	}
+	srv := s.server
+	running := s.running
 	s.running = false
 	s.mu.Unlock()
+
+	if !running {
+		return nil
+	}
+
+	logger := s.logger()
 
 	// Executar hooks de shutdown do app
 	appCtx, appCancel := context.WithTimeout(ctx, s.cfg.ShutdownHooksTimeout)
 	defer appCancel()
 
 	if err := s.app.Shutdown(appCtx); err != nil {
-		slog.Warn("GoFastAPI app shutdown hooks error", "error", err)
+		logger.Warn("GoFastAPI app shutdown hooks error", "error", err)
 	}
 
-	// Fechar o servidor HTTP (para de aceitar novas conexões)
-	if s.server != nil {
-		if err := s.server.Shutdown(ctx); err != nil {
-			slog.Warn("GoFastAPI server shutdown error", "error", err)
-			return err
-		}
+	// Fechar o servidor HTTP (para de aceitar novas conexões) e forçar o
+	// encerramento das conexões restantes se o prazo estourar.
+	err := shutdownHTTPServer(ctx, srv, logger)
+	if err == nil {
+		logger.Info("GoFastAPI server shut down gracefully")
 	}
-
-	s.mu.Lock()
-	s.running = false
-	s.mu.Unlock()
-
-	close(s.shutdown)
-	slog.Info("GoFastAPI server shut down gracefully")
-	return nil
+	return err
 }
 
 // Wait bloqueia até que o servidor seja desligado.
@@ -413,8 +426,13 @@ func (s *ProductionServer) IsRunning() bool {
 
 // Addr retorna o endereço de escuta do servidor.
 func (s *ProductionServer) Addr() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if s.listener != nil {
 		return s.listener.Addr().String()
 	}
-	return s.cfg.Addr
+	if s.cfg != nil {
+		return s.cfg.Addr
+	}
+	return ""
 }

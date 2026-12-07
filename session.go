@@ -29,6 +29,13 @@ type SessionConfig struct {
 	SameSite   http.SameSite
 }
 
+// sessionPayload é o conteúdo criptografado do cookie. O iat (issued-at) é
+// validado no servidor para que a expiração não dependa apenas do navegador.
+type sessionPayload struct {
+	Data     map[string]any `json:"data"`
+	IssuedAt int64          `json:"iat"`
+}
+
 // SessionMiddleware carrega e disponibiliza uma sessão criptografada por cookie.
 // O segredo deve ser estável, aleatório e mantido fora do código-fonte.
 func SessionMiddleware(cfg SessionConfig) Middleware {
@@ -94,7 +101,27 @@ func (s *Session) decode(value string) error {
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(plaintext, &s.data)
+	var payload sessionPayload
+	if err := json.Unmarshal(plaintext, &payload); err != nil {
+		return err
+	}
+	if payload.IssuedAt <= 0 {
+		return errors.New("session missing issue time")
+	}
+	issued := time.UnixMilli(payload.IssuedAt)
+	now := time.Now()
+	if issued.After(now.Add(5 * time.Minute)) {
+		return errors.New("session issued in the future")
+	}
+	if now.Sub(issued) > s.cfg.MaxAge {
+		return errors.New("session expired")
+	}
+	if payload.Data == nil {
+		payload.Data = make(map[string]any)
+	}
+	s.data = payload.Data
+	s.issuedAt = payload.IssuedAt
+	return nil
 }
 
 func (s *Session) saveCookie() error {
@@ -106,7 +133,12 @@ func (s *Session) saveCookie() error {
 		s.mu.Unlock()
 		return nil
 	}
-	payload, err := json.Marshal(s.data)
+	issuedAt := s.issuedAt
+	if issuedAt == 0 {
+		issuedAt = time.Now().UnixMilli()
+		s.issuedAt = issuedAt
+	}
+	payload, err := json.Marshal(sessionPayload{Data: s.data, IssuedAt: issuedAt})
 	if err != nil {
 		s.mu.Unlock()
 		return fmt.Errorf("encode session: %w", err)

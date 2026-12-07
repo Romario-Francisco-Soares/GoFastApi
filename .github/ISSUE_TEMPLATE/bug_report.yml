@@ -1,0 +1,102 @@
+name: Bug report
+description: Reporte um comportamento incorreto ou uma regressão
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Obrigado por reportar. Antes de continuar, procure issues existentes e
+        remova dados sensíveis (tokens, cookies, caminhos locais, payloads reais).
+
+        Para vulnerabilidades, use o canal privado em **Security → Report a vulnerability**.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: O que aconteceu?
+      description: Descreva o comportamento observado e o esperado.
+      placeholder: Ao registrar uma rota com..., a resposta foi..., mas eu esperava...
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Como reproduzir
+      description: Passo a passo mínimo ou link para um repositório/Gist.
+      placeholder: |
+        1. Crie um app com...
+        2. Rode `go test` ou `go run ./cmd/server`
+        3. Faça `curl ...`
+        4. Observe...
+    validations:
+      required: true
+
+  - type: textarea
+    id: code
+    attributes:
+      label: Código ou configuração relevante
+      description: Trecho mínimo, sem segredos.
+      render: go
+
+  - type: input
+    id: gofast-version
+    attributes:
+      label: Versão do GoFastAPI
+      placeholder: v0.1.0 ou commit SHA
+    validations:
+      required: true
+
+  - type: input
+    id: go-version
+    attributes:
+      label: Versão do Go
+      placeholder: saída de `go version`
+    validations:
+      required: true
+
+  - type: input
+    id: platform
+    attributes:
+      label: Sistema operacional e arquitetura
+      placeholder: Linux/amd64, Windows/amd64, macOS/arm64...
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Área afetada
+      multiple: true
+      options:
+        - Roteamento / grupos
+        - Context / binding / validação
+        - DI
+        - Middleware
+        - OpenAPI / docs
+        - Servidor / workers / TLS
+        - Sessões / segurança
+        - WebSocket / streaming
+        - Observabilidade
+        - CLI / config / hot reload
+        - Testes / benchmarks
+        - Documentação
+        - Outro
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, stack trace ou perfil
+      description: Cole a saída relevante. Evite dados sensíveis.
+      render: shell
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: Procurei issues existentes e não encontrei duplicata.
+          required: true
+        - label: Removi segredos e dados pessoais do relato.
+          required: true

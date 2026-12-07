@@ -83,14 +83,13 @@ func (h *HotReloader) watchLoop() {
 			return
 		case <-ticker.C:
 			h.checkForChanges()
-		case <-h.restartCh:
-			// Canal já foi sinalizado, apenas aguardar próximo ciclo
 		}
 	}
 }
 
 // checkForChanges verifica se algum arquivo .go foi modificado.
 func (h *HotReloader) checkForChanges() {
+	changed := false
 	for _, dir := range h.dirs {
 		err := filepath.WalkDir(dir, func(path string, d os.DirEntry, err error) error {
 			if err != nil {
@@ -109,21 +108,30 @@ func (h *HotReloader) checkForChanges() {
 			}
 
 			modTime := info.ModTime()
+
+			// lastChange é compartilhado com consultas externas (ex: testes e
+			// observabilidade), então todo acesso precisa passar pelo mutex.
+			h.mu.Lock()
 			lastChange, exists := h.lastChange[path]
 			if !exists {
 				h.lastChange[path] = modTime
+				h.mu.Unlock()
 				return nil
 			}
-
 			if modTime.After(lastChange) {
 				h.lastChange[path] = modTime
-				h.triggerRestart()
+				changed = true
 			}
+			h.mu.Unlock()
 			return nil
 		})
 		if err != nil {
 			// Ignorar erros de diretório
 		}
+	}
+	// Disparar fora do walk (e sem segurar o lock) para não bloquear consultas.
+	if changed {
+		h.triggerRestart()
 	}
 }
 

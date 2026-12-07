@@ -8,6 +8,7 @@ coverage.out
 coverage.html
 *.prof
 /dev/null
+dist/
 
 # Variáveis de ambiente
 .env
@@ -23,4 +24,4 @@ SDD_GoFastAPI_Production_Server.md
 SDD_SYNC_AUDIT.md
 
 # Diretórios (descomente apenas se não quiser versionar os dados de teste)
- testdata/
+# testdata/

@@ -46,8 +46,11 @@ func (c *CLI) Run() int {
 		return c.versionCmd()
 	case "health":
 		return c.healthCmd(c.args[1:])
+	case "help", "--help", "-h":
+		c.printUsage()
+		return 0
 	default:
-		fmt.Printf("Comando desconhecido: %s\n", command)
+		fmt.Printf("Comando desconhecido: %s\n\n", command)
 		c.printUsage()
 		return 1
 	}
@@ -180,26 +183,34 @@ func (c *CLI) devCmd(args []string) int {
 
 func (c *CLI) openapiCmd(args []string) int {
 	outFile := ""
+	indent := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		if arg == "--out" || arg == "-o" {
+		switch arg {
+		case "--out", "-o":
 			if i+1 < len(args) {
 				outFile = args[i+1]
 				i++
 			}
+		case "--indent", "--pretty":
+			indent = true
 		}
 	}
 
 	doc := c.app.OpenAPI()
+	data, err := marshalJSON(doc, indent)
+	if err != nil {
+		c.logger.Error("Erro ao serializar OpenAPI", "error", err)
+		return 1
+	}
 
 	if outFile != "" {
-		if err := writeJSONFile(outFile, doc); err != nil {
+		if err := os.WriteFile(outFile, data, 0644); err != nil {
 			c.logger.Error("Erro ao salvar OpenAPI", "error", err)
 			return 1
 		}
 		c.logger.Info("OpenAPI exportado", "file", outFile)
 	} else {
-		data, _ := json.Marshal(doc)
 		fmt.Println(string(data))
 	}
 
@@ -207,28 +218,81 @@ func (c *CLI) openapiCmd(args []string) int {
 }
 
 func (c *CLI) routesCmd(args []string) int {
+	jsonOutput := false
+	outFile := ""
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--json":
+			jsonOutput = true
+		case "--out", "-o":
+			if i+1 < len(args) {
+				outFile = args[i+1]
+				i++
+			}
+		}
+	}
+
 	c.app.router.mu.RLock()
 	routes := append([]*Route(nil), c.app.router.allRoutes...)
 	c.app.router.mu.RUnlock()
-	if len(routes) == 0 {
-		fmt.Println("Nenhuma rota registrada.")
-		return 0
+
+	var output string
+	if jsonOutput {
+		items := make([]cliRouteInfo, 0, len(routes))
+		for _, route := range routes {
+			items = append(items, cliRouteInfo{
+				Method:      route.Method,
+				Path:        route.Path,
+				OperationID: route.OperationID,
+				Summary:     route.Summary,
+				Tags:        append([]string(nil), route.Tags...),
+			})
+		}
+		data, err := marshalJSON(items, true)
+		if err != nil {
+			c.logger.Error("Erro ao serializar rotas", "error", err)
+			return 1
+		}
+		output = string(data) + "\n"
+	} else if len(routes) == 0 {
+		output = "Nenhuma rota registrada.\n"
+	} else {
+		var b strings.Builder
+		fmt.Fprintf(&b, "%-12s %-48s %s\n", "METHOD", "PATH", "OPERATION ID")
+		fmt.Fprintf(&b, "%-12s %-48s %s\n", "------", "----", "------------")
+		for _, route := range routes {
+			name := route.OperationID
+			if name == "" {
+				name = route.Summary
+			}
+			fmt.Fprintf(&b, "%-12s %-48s %s\n", route.Method, route.Path, name)
+		}
+		output = b.String()
 	}
 
-	fmt.Printf("%-12s %-48s %s\n", "METHOD", "PATH", "OPERATION ID")
-	fmt.Printf("%-12s %-48s %s\n", "------", "----", "------------")
-	for _, route := range routes {
-		name := route.OperationID
-		if name == "" {
-			name = route.Summary
+	if outFile != "" {
+		if err := os.WriteFile(outFile, []byte(output), 0644); err != nil {
+			c.logger.Error("Erro ao salvar rotas", "error", err)
+			return 1
 		}
-		fmt.Printf("%-12s %-48s %s\n", route.Method, route.Path, name)
+		c.logger.Info("Rotas exportadas", "file", outFile)
+		return 0
 	}
+	fmt.Print(output)
 	return 0
 }
 
+// cliRouteInfo é a representação JSON de uma rota na CLI.
+type cliRouteInfo struct {
+	Method      string   `json:"method"`
+	Path        string   `json:"path"`
+	OperationID string   `json:"operation_id,omitempty"`
+	Summary     string   `json:"summary,omitempty"`
+	Tags        []string `json:"tags,omitempty"`
+}
+
 func (c *CLI) versionCmd() int {
-	fmt.Println("GoFastAPI v1.0.0")
+	fmt.Println("GoFastAPI v" + FrameworkVersion)
 	return 0
 }
 
@@ -266,27 +330,33 @@ func (c *CLI) printUsage() {
 
 Comandos:
   run       Iniciar servidor em modo produção
-  dev       Iniciar servidor em modo desenvolvimento (debug; sem hot reload)
+  dev       Iniciar servidor em modo desenvolvimento (debug; com hot reload)
   openapi   Gerar contrato OpenAPI
   routes    Listar rotas registradas
   version   Mostrar versão
   health    Verificar saúde da aplicação
+  help      Mostrar esta ajuda
+
+Opções:
+  openapi --out <arquivo>   Salvar o contrato em um arquivo
+  openapi --indent          Gerar JSON identado
+  routes  --json            Gerar a lista de rotas em JSON
+  routes  --out <arquivo>   Salvar a lista de rotas em um arquivo
 
 Exemplos:
   app.RunCLI([]string{"run", "--addr", ":8000", "--workers", "4"})
   app.RunCLI([]string{"dev", "--addr", "127.0.0.1:8000"})
-  app.RunCLI([]string{"openapi", "--out", "openapi.json"})
-  app.RunCLI([]string{"routes"})
+  app.RunCLI([]string{"openapi", "--out", "openapi.json", "--indent"})
+  app.RunCLI([]string{"routes", "--json"})
   app.RunCLI([]string{"version"})`)
 }
 
-// writeJSONFile escreve dados JSON em um arquivo.
-func writeJSONFile(path string, data any) error {
-	jsonData, err := json.Marshal(data)
-	if err != nil {
-		return err
+// marshalJSON serializa dados em JSON compacto ou identado.
+func marshalJSON(data any, indent bool) ([]byte, error) {
+	if indent {
+		return json.MarshalIndent(data, "", "  ")
 	}
-	return os.WriteFile(path, jsonData, 0644)
+	return json.Marshal(data)
 }
 
 // RunCLI é uma função de conveniência para executar a CLI.

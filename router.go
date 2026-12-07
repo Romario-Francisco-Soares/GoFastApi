@@ -31,6 +31,9 @@ type HandlerPlan struct {
 	Description     string
 	OperationID     string
 	Responses       map[string]any
+	ResponseModels  map[int]any
+	Parameters      []ParameterSpec
+	RequestBody     *RequestBodySpec
 	Deprecated      bool
 	IncludeInSchema bool
 	ResponseModel   any
@@ -56,6 +59,9 @@ type Route struct {
 	Description     string
 	OperationID     string
 	Responses       map[string]any
+	ResponseModels  map[int]any
+	Parameters      []ParameterSpec
+	RequestBody     *RequestBodySpec
 	Deprecated      bool
 	IncludeInSchema bool
 	ResponseModel   any
@@ -63,7 +69,7 @@ type Route struct {
 	Middleware      []Middleware
 	Security        []SecurityRequirement
 	rawHandler      any
-	compiledHandler http.Handler // cadeia de middleware compilada no registro
+	compiledHandler routeHTTPHandler // cadeia de middleware compilada no registro
 	errorHandler    func(*Context, error) bool
 	di              *DIContainer
 	wsOptions       *WebSocketOptions
@@ -146,61 +152,72 @@ func (t *routeTrie) insert(path string, paramNames []string, route *Route) {
 	node.route = route
 }
 
+// pathParam é um par nome/valor capturado durante a busca no trie. A lista é
+// montada na pilha e convertida em mapa somente quando uma rota é encontrada.
+type pathParam struct {
+	name  string
+	value string
+}
+
 // find busca uma rota dinâmica no trie pelo caminho da requisição.
 // Retorna a rota e os parâmetros capturados, ou nil se não encontrar.
-func (t *routeTrie) find(path string) (*Route, map[string]string) {
-	parts := strings.Split(strings.Trim(path, "/"), "/")
-	if len(parts) == 1 && parts[0] == "" {
-		parts = nil
+func (t *routeTrie) find(path string) (*Route, []pathParam) {
+	rest := strings.Trim(path, "/")
+	var params []pathParam
+	route := findRouteNode(t.root, rest, &params)
+	if route == nil {
+		return nil, nil
 	}
-	return findRouteNode(t.root, parts, 0, nil)
+	return route, params
+}
+
+// nextSegment separa o primeiro segmento do caminho e devolve o restante já
+// normalizado (barras duplas são ignoradas).
+func nextSegment(rest string) (segment, remaining string) {
+	if index := strings.IndexByte(rest, '/'); index >= 0 {
+		return rest[:index], strings.TrimLeft(rest[index+1:], "/")
+	}
+	return rest, ""
 }
 
 // findRouteNode prioriza segmentos estáticos, mas faz backtracking para o
 // parâmetro dinâmico quando o ramo estático não leva a uma rota terminal.
-func findRouteNode(node *routeNode, parts []string, index int, params map[string]string) (*Route, map[string]string) {
+// Os parâmetros são acumulados em params e truncados no backtracking.
+func findRouteNode(node *routeNode, rest string, params *[]pathParam) *Route {
 	if node == nil {
-		return nil, nil
+		return nil
 	}
-	if index >= len(parts) {
-		if node.route != nil {
-			return node.route, params
-		}
-		return nil, nil
+	if rest == "" {
+		return node.route
 	}
-	segment := parts[index]
+	segment, remaining := nextSegment(rest)
+
 	if child := node.staticChildren[segment]; child != nil {
-		if route, found := findRouteNode(child, parts, index+1, clonePathParams(params)); route != nil {
-			return route, found
+		if route := findRouteNode(child, remaining, params); route != nil {
+			return route
 		}
 	}
 	if child := node.paramChild; child != nil {
-		next := clonePathParams(params)
+		mark := len(*params)
 		if child.paramName != "" {
-			next[child.paramName] = segment
+			*params = append(*params, pathParam{name: child.paramName, value: segment})
 		}
-		if route, found := findRouteNode(child, parts, index+1, next); route != nil {
-			return route, found
+		if route := findRouteNode(child, remaining, params); route != nil {
+			return route
 		}
+		*params = (*params)[:mark]
 	}
 	if child := node.catchAllChild; child != nil {
-		next := clonePathParams(params)
+		mark := len(*params)
 		if child.paramName != "" {
-			next[child.paramName] = strings.Join(parts[index:], "/")
+			*params = append(*params, pathParam{name: child.paramName, value: rest})
 		}
 		if child.route != nil {
-			return child.route, next
+			return child.route
 		}
+		*params = (*params)[:mark]
 	}
-	return nil, nil
-}
-
-func clonePathParams(params map[string]string) map[string]string {
-	clone := make(map[string]string, len(params)+1)
-	for key, value := range params {
-		clone[key] = value
-	}
-	return clone
+	return nil
 }
 
 // Router gerencia rotas usando indexação por método para busca rápida.
@@ -212,11 +229,20 @@ type mountedHandler struct {
 
 type routeParamsContextKey struct{}
 
-func routeKey(method, path string) string { return method + "\x00" + path }
+// staticRouteKey evita a concatenação de strings (e a alocação) da chave de
+// rotas estáticas a cada requisição.
+type staticRouteKey struct {
+	method string
+	path   string
+}
+
+func routeKey(method, path string) staticRouteKey {
+	return staticRouteKey{method: method, path: path}
+}
 
 type Router struct {
 	routesByMethod  map[string][]*Route
-	staticRoutes    map[string]*Route
+	staticRoutes    map[staticRouteKey]*Route
 	routeTries      map[string]*routeTrie // trie de rotas dinâmicas por método
 	mounts          []mountedHandler
 	allRoutes       []*Route
@@ -233,7 +259,7 @@ type Router struct {
 func NewRouter() *Router {
 	return &Router{
 		routesByMethod: make(map[string][]*Route),
-		staticRoutes:   make(map[string]*Route),
+		staticRoutes:   make(map[staticRouteKey]*Route),
 		routeTries:     make(map[string]*routeTrie),
 	}
 }
@@ -341,6 +367,14 @@ func (r *Router) AddRoute(method, path string, handler any, opts ...any) {
 				route.IncludeInSchema = false
 			}
 			route.ResponseModel = v.ResponseModel
+			if v.ResponseModels != nil {
+				if route.ResponseModels == nil {
+					route.ResponseModels = make(map[int]any, len(v.ResponseModels))
+				}
+				for status, model := range v.ResponseModels {
+					route.ResponseModels[status] = model
+				}
+			}
 			route.Dependencies = append(route.Dependencies, v.Dependencies...)
 			route.Security = v.Security
 		case Middleware:
@@ -401,10 +435,19 @@ func compileHandler(handler any, route *Route) *HandlerPlan {
 		Deprecated:      route.Deprecated,
 		IncludeInSchema: route.IncludeInSchema,
 		ResponseModel:   route.ResponseModel,
+		ResponseModels:  route.ResponseModels,
 		Dependencies:    route.Dependencies,
 		Middleware:      route.Middleware,
 		Security:        route.Security,
 	}
+
+	// Metadados declarativos (query/path/header/cookie + corpo JSON) são
+	// inferidos uma única vez, no registro da rota, para o OpenAPI.
+	params, body := handlerParamMetadata(handler, route)
+	plan.Parameters = params
+	plan.RequestBody = body
+	route.Parameters = params
+	route.RequestBody = body
 
 	// Validar a assinatura do handler e criar a função de execução
 	plan.Handler = buildHandlerFunc(handler, route)
@@ -422,7 +465,7 @@ func buildHandlerFunc(handler any, route *Route) HandlerFunc {
 		return func(ctx *Context) (any, error) {
 			var body map[string]any
 			if err := ctx.JSON(&body); err != nil {
-				body = make(map[string]any)
+				return nil, newBodyValidationError(err)
 			}
 			return h(ctx, body)
 		}
@@ -430,7 +473,7 @@ func buildHandlerFunc(handler any, route *Route) HandlerFunc {
 		return func(ctx *Context) (any, error) {
 			var body []any
 			if err := ctx.JSON(&body); err != nil {
-				body = []any{}
+				return nil, newBodyValidationError(err)
 			}
 			return h(ctx, body)
 		}
@@ -481,7 +524,7 @@ func buildHandlerFunc(handler any, route *Route) HandlerFunc {
 		return func(ctx *Context) (any, error) {
 			var instance any
 			if err := ctx.JSON(&instance); err != nil {
-				return nil, fmt.Errorf("failed to bind body: %w", err)
+				return nil, newBodyValidationError(err)
 			}
 			return h(ctx, instance)
 		}
@@ -526,7 +569,7 @@ func compileTypedStructHandler(handler any) HandlerFunc {
 	return func(ctx *Context) (any, error) {
 		value := reflect.New(valueType)
 		if err := ctx.JSON(value.Interface()); err != nil {
-			return nil, fmt.Errorf("failed to bind request body: %w", err)
+			return nil, newBodyValidationError(err)
 		}
 		if validator, ok := value.Interface().(interface{ Validate() error }); ok {
 			if err := validator.Validate(); err != nil {
@@ -590,7 +633,9 @@ func routeHandlerConsumesDependency(route *Route, typ reflect.Type) bool {
 }
 
 // compileDynamicHandler monta uma assinatura tipada com contexto, dependências
-// explicitadas em RouteOption/GroupOption e structs como body JSON.
+// explicitadas em RouteOption/GroupOption, structs de parâmetros
+// (query/path/header/cookie) e structs/mapas/slices como body JSON.
+// Toda a análise de tipos ocorre no startup; o hot path apenas vincula dados.
 func compileDynamicHandler(handler any, route *Route) HandlerFunc {
 	fn := reflect.ValueOf(handler)
 	if !fn.IsValid() || fn.Kind() != reflect.Func {
@@ -607,77 +652,139 @@ func compileDynamicHandler(handler any, route *Route) HandlerFunc {
 	if t.NumOut() == 1 && t.Out(0).Implements(errType) {
 		return nil
 	}
-	types := make([]reflect.Type, t.NumIn())
-	for i := 0; i < t.NumIn(); i++ {
-		types[i] = t.In(i)
+
+	type dynamicArg struct {
+		dependency bool
+		params     *paramStructPlan
+		body       bool
+		baseType   reflect.Type
+		pointer    bool
+		scalarName string
 	}
+
+	argsPlan := make([]dynamicArg, t.NumIn())
+	pathParamIndex := 0
+	bodySeen := false
+	unsupported := ""
+
+	for i := 1; i < t.NumIn(); i++ {
+		paramType := t.In(i)
+		if routeDeclaresDependency(route, paramType) {
+			argsPlan[i] = dynamicArg{dependency: true}
+			continue
+		}
+
+		baseType := paramType
+		pointer := baseType.Kind() == reflect.Ptr
+		if pointer {
+			baseType = baseType.Elem()
+		}
+
+		if baseType.Kind() == reflect.Struct {
+			if plan := compileParamStruct(baseType); plan != nil {
+				if plan.hasForm {
+					if bodySeen {
+						unsupported = "only one request body parameter is supported"
+						break
+					}
+					bodySeen = true
+				}
+				argsPlan[i] = dynamicArg{params: plan, baseType: baseType, pointer: pointer}
+				continue
+			}
+		}
+
+		switch baseType.Kind() {
+		case reflect.Struct, reflect.Map, reflect.Slice, reflect.Interface:
+			if bodySeen {
+				unsupported = "only one request body parameter is supported"
+				break
+			}
+			argsPlan[i] = dynamicArg{body: true, baseType: baseType, pointer: pointer}
+			bodySeen = true
+			continue
+		}
+		if unsupported != "" {
+			break
+		}
+
+		if !isScalarKind(baseType.Kind()) {
+			unsupported = fmt.Sprintf("unsupported handler parameter type %s", paramType)
+			break
+		}
+
+		name := fmt.Sprintf("arg%d", i-1)
+		if pathParamIndex < len(route.PathParams) {
+			name = route.PathParams[pathParamIndex]
+			pathParamIndex++
+		}
+		argsPlan[i] = dynamicArg{baseType: baseType, pointer: pointer, scalarName: name}
+	}
+
+	if unsupported != "" {
+		message := unsupported
+		return func(ctx *Context) (any, error) {
+			return nil, errors.New(message)
+		}
+	}
+
 	return func(ctx *Context) (any, error) {
-		args := make([]reflect.Value, len(types))
+		args := make([]reflect.Value, len(argsPlan))
 		args[0] = reflect.ValueOf(ctx)
-		pathParamIndex := 0
-		bodyDecoded := false
-		for i := 1; i < len(types); i++ {
-			paramType := types[i]
-			if routeDeclaresDependency(route, paramType) {
-				dependency, err := ctx.Resolve(paramType)
+		for i := 1; i < len(argsPlan); i++ {
+			arg := argsPlan[i]
+			switch {
+			case arg.dependency:
+				dependency, err := ctx.Resolve(t.In(i))
 				if err != nil {
 					return nil, err
 				}
 				value := reflect.ValueOf(dependency)
-				if !value.IsValid() || !value.Type().AssignableTo(paramType) {
-					return nil, fmt.Errorf("dependency %s is not assignable to handler parameter", paramType)
+				if !value.IsValid() || !value.Type().AssignableTo(t.In(i)) {
+					return nil, fmt.Errorf("dependency %s is not assignable to handler parameter", t.In(i))
 				}
 				args[i] = value
-				continue
-			}
-			baseType := paramType
-			pointer := baseType.Kind() == reflect.Ptr
-			if pointer {
-				baseType = baseType.Elem()
-			}
-			if baseType.Kind() == reflect.Struct || baseType.Kind() == reflect.Map || baseType.Kind() == reflect.Slice || baseType.Kind() == reflect.Interface {
-				if bodyDecoded {
-					return nil, fmt.Errorf("only one JSON body parameter is supported")
+			case arg.params != nil:
+				value, err := bindParamStruct(ctx, arg.params)
+				if err != nil {
+					return nil, err
 				}
-				value := reflect.New(baseType)
+				if arg.pointer {
+					args[i] = value.Addr()
+				} else {
+					args[i] = value
+				}
+			case arg.body:
+				value := reflect.New(arg.baseType)
 				if err := ctx.JSON(value.Interface()); err != nil {
-					return nil, fmt.Errorf("failed to bind request body: %w", err)
+					return nil, newBodyValidationError(err)
 				}
 				if validator, ok := value.Interface().(interface{ Validate() error }); ok {
 					if err := validator.Validate(); err != nil {
 						return nil, &ValidationError{Errors: []ValidationErrorDetail{{Location: []string{"body"}, Code: "value_error", Message: err.Error()}}}
 					}
 				}
-				bodyDecoded = true
-				if pointer {
+				if arg.pointer {
 					args[i] = value
 				} else {
 					args[i] = value.Elem()
 				}
-				continue
-			}
-			if !isScalarKind(baseType.Kind()) {
-				return nil, fmt.Errorf("unsupported handler parameter type %s", paramType)
-			}
-			name := fmt.Sprintf("arg%d", i-1)
-			if pathParamIndex < len(route.PathParams) {
-				name = route.PathParams[pathParamIndex]
-				pathParamIndex++
-			}
-			value := ctx.Param(name)
-			if value == "" {
-				value = ctx.Query(name)
-			}
-			parsed, err := parseScalarValue(value, baseType)
-			if err != nil {
-				return nil, &ValidationError{Errors: []ValidationErrorDetail{{Location: []string{"path", name}, Field: name, Code: "type_error", Message: err.Error(), Rejected: value}}}
-			}
-			if pointer {
-				ptr := reflect.New(baseType)
-				ptr.Elem().Set(parsed)
-				args[i] = ptr
-			} else {
-				args[i] = parsed
+			default:
+				value := ctx.Param(arg.scalarName)
+				if value == "" {
+					value = ctx.Query(arg.scalarName)
+				}
+				parsed, err := parseScalarValue(value, arg.baseType)
+				if err != nil {
+					return nil, &ValidationError{Errors: []ValidationErrorDetail{{Location: []string{ParamInPath, arg.scalarName}, Field: arg.scalarName, Code: "type_error", Message: err.Error(), Rejected: value}}}
+				}
+				if arg.pointer {
+					ptr := reflect.New(arg.baseType)
+					ptr.Elem().Set(parsed)
+					args[i] = ptr
+				} else {
+					args[i] = parsed
+				}
 			}
 		}
 
@@ -808,7 +915,7 @@ func (r *Router) Handler(globalMiddleware []Middleware) http.Handler {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		method, path := req.Method, req.URL.Path
 		var selectedRoute *Route
-		var selectedParams map[string]string
+		var selectedParams []pathParam
 		var selectedMount *mountedHandler
 		var allowed []string
 
@@ -889,6 +996,7 @@ func (r *Router) Handler(globalMiddleware []Middleware) http.Handler {
 				u.Path = "/" + u.Path
 			}
 			clone.URL = &u
+			setRouteInfo(clone, "MOUNT", strings.TrimSuffix(selectedMount.prefix, "/")+"/*")
 			selectedMount.handler.ServeHTTP(w, clone)
 			return
 		}
@@ -921,13 +1029,15 @@ type headResponseWriter struct{ http.ResponseWriter }
 
 func (w headResponseWriter) Write(body []byte) (int, error) { return len(body), nil }
 
-func compileRouteHTTPHandler(route *Route) http.Handler {
-	base := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+// routeHTTPHandler é a cadeia final de uma rota. Recebe os parâmetros de path
+// já resolvidos, evitando uma alocação de contexto por requisição.
+type routeHTTPHandler func(http.ResponseWriter, *http.Request, []pathParam)
+
+func compileRouteHTTPHandler(route *Route) routeHTTPHandler {
+	direct := func(w http.ResponseWriter, req *http.Request, params []pathParam) {
 		ctx := NewContext(req.Context(), req, w)
 		ctx.di = route.di
-		if params, ok := req.Context().Value(routeParamsContextKey{}).(map[string]string); ok {
-			ctx.params = params
-		}
+		ctx.params = params
 		defer func() {
 			// Commit/flush somente quando existirem tarefas pós-resposta. Para
 			// respostas comuns, preserva o buffering do net/http e Content-Length.
@@ -1030,16 +1140,47 @@ func compileRouteHTTPHandler(route *Route) http.Handler {
 				slog.Warn("GoFastAPI stream failed", "error", err)
 			}
 		default:
-			jsonResp := NewJSONResponse(result, route.StatusCode)
-			if err := jsonResp.Render(w); err != nil {
+			// Serializa direto no writer: evita alocar BaseResponse/JSONResponse
+			// para handlers que retornam dados brutos.
+			body, err := json.Marshal(result)
+			if err != nil {
+				slog.Warn("GoFastAPI JSON render failed", "error", err)
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":"failed to serialize response"}`))
+				return
+			}
+			w.Header().Set("Content-Type", MediaTypeJSON)
+			w.WriteHeader(route.StatusCode)
+			if _, err := w.Write(body); err != nil {
 				slog.Warn("GoFastAPI JSON render failed", "error", err)
 			}
 		}
-	})
-	for i := len(route.Middleware) - 1; i >= 0; i-- {
-		base = http.HandlerFunc(route.Middleware[i](base).ServeHTTP)
 	}
-	return base
+
+	if len(route.Middleware) == 0 {
+		return direct
+	}
+
+	// Rotas com middleware transportam os parâmetros pelo contexto, pois a
+	// cadeia de middleware só enxerga http.Request.
+	base := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var params []pathParam
+		if p, ok := req.Context().Value(routeParamsContextKey{}).([]pathParam); ok {
+			params = p
+		}
+		direct(w, req, params)
+	})
+	var chained http.Handler = base
+	for i := len(route.Middleware) - 1; i >= 0; i-- {
+		chained = route.Middleware[i](chained)
+	}
+	return func(w http.ResponseWriter, req *http.Request, params []pathParam) {
+		if params != nil {
+			req = req.WithContext(context.WithValue(req.Context(), routeParamsContextKey{}, params))
+		}
+		chained.ServeHTTP(w, req)
+	}
 }
 
 func renderRouteError(ctx *Context, w http.ResponseWriter, err error) {
@@ -1068,18 +1209,24 @@ func renderRouteError(ctx *Context, w http.ResponseWriter, err error) {
 }
 
 // executeRoute injeta os parâmetros do path e despacha a cadeia pré-compilada.
-func (r *Router) executeRoute(route *Route, params map[string]string, w http.ResponseWriter, req *http.Request) {
-	if params != nil {
-		req = req.WithContext(context.WithValue(req.Context(), routeParamsContextKey{}, params))
-	}
+func (r *Router) executeRoute(route *Route, params []pathParam, w http.ResponseWriter, req *http.Request) {
+	setRouteInfo(req, route.Method, route.Path)
 	if route.compiledHandler == nil {
 		route.compiledHandler = compileRouteHTTPHandler(route)
 	}
-	route.compiledHandler.ServeHTTP(w, req)
+	route.compiledHandler(w, req, params)
 }
 
-// OpenAPIPaths retorna os caminhos OpenAPI do router.
+// OpenAPIPaths retorna os caminhos OpenAPI do router. Os schemas são gerados
+// com um registro descartável; use App.OpenAPI() para obter os componentes.
 func (r *Router) OpenAPIPaths() map[string]any {
+	return r.openAPIPathsWithRegistry(newSchemaRegistry())
+}
+
+func (r *Router) openAPIPathsWithRegistry(reg *schemaRegistry) map[string]any {
+	if reg == nil {
+		reg = newSchemaRegistry()
+	}
 	r.mergeSubRouters()
 
 	r.mu.RLock()
@@ -1094,14 +1241,29 @@ func (r *Router) OpenAPIPaths() map[string]any {
 		if !ok {
 			pathItem = make(map[string]any)
 		}
-		responses := route.Responses
-		if len(responses) == 0 {
-			responses = map[string]any{strconv.Itoa(route.StatusCode): map[string]any{"description": "Successful response"}}
-		}
 		operation := map[string]any{
 			"summary":     route.Summary,
 			"description": route.Description,
-			"responses":   responses,
+			"responses":   routeOpenAPIResponses(reg, route),
+		}
+		if params := ensurePathParameters(routeOpenAPIParameters(reg, route.Parameters), route.PathParams); len(params) > 0 {
+			operation["parameters"] = params
+		}
+		if route.RequestBody != nil {
+			mediaType := route.RequestBody.MediaType
+			if mediaType == "" {
+				mediaType = MediaTypeJSON
+			}
+			schema := reg.schemaFor(route.RequestBody.Type)
+			if route.RequestBody.Form != nil {
+				schema = formBodySchema(reg, route.RequestBody.Form)
+			}
+			operation["requestBody"] = map[string]any{
+				"required": route.RequestBody.Required,
+				"content": map[string]any{
+					mediaType: map[string]any{"schema": schema},
+				},
+			}
 		}
 		if route.OperationID != "" {
 			operation["operationId"] = route.OperationID

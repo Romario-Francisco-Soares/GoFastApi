@@ -136,7 +136,7 @@
       <div class="group">Recursos</div>
       <a href="#security">Sessões e segurança</a><a href="#openapi">OpenAPI</a><a href="#streaming">WebSocket e streaming</a><a href="#background">Background tasks</a><a href="#health">Health checks</a>
       <div class="group">Operação</div>
-      <a href="#server">Servidor</a><a href="#supervisor">Workers</a><a href="#cli">CLI</a><a href="#testing">Testes</a><a href="#observability">Observabilidade</a><a href="#config">Configuração</a><a href="#performance">Performance</a><a href="#hot-reload">Hot Reload</a><a href="#status">Status e roadmap</a>
+      <a href="#server">Servidor</a><a href="#supervisor">Workers</a><a href="#cli">CLI</a><a href="#testing">Testes</a><a href="#observability">Observabilidade</a><a href="#config">Configuração</a><a href="#production">Produção</a><a href="#performance">Performance</a><a href="#hot-reload">Hot Reload</a><a href="#releases">Releases</a><a href="#status">Status e roadmap</a>
     </nav>
   </aside>
   <main>
@@ -246,7 +246,7 @@ func main() {
         <tr><td>Auth / sessão</td><td><code>security.go</code>, <code>session.go</code></td></tr>
         <tr><td>Streaming / tarefas</td><td><code>websocket.go</code>, <code>streaming.go</code>, <code>background.go</code></td></tr>
         <tr><td>Operação / testes</td><td><code>health.go</code>, <code>otel.go</code>, <code>static.go</code>, <code>testclient.go</code></td></tr>
-        <tr><td>Observabilidade</td><td><code>observability/observability.go</code></td></tr>
+        <tr><td>Observabilidade</td><td><code>otel.go</code>, <code>instrumentation.go</code>, <code>telemetry.go</code>, <code>observability/registry.go</code></td></tr>
         <tr><td>Configuração</td><td><code>config/config.go</code></td></tr>
         <tr><td>Hot reload</td><td><code>hotreload/hotreload.go</code></td></tr>
         <tr><td>Middleware</td><td><code>middleware/*.go</code>, <code>middleware_root.go</code></td></tr>
@@ -295,6 +295,7 @@ app.Mount("/static", gofast.NewStaticFiles("./public"))</code></pre>
         <tr><td><code>JSON(v)</code></td><td>Decodifica o corpo JSON da requisição para um alvo.</td></tr>
         <tr><td><code>Body()</code></td><td>Retorna o corpo da requisição como bytes.</td></tr>
         <tr><td><code>FormValue(key)</code></td><td>Retorna um valor de formulário.</td></tr>
+        <tr><td><code>FormValues(key)</code></td><td>Retorna múltiplos valores de formulário.</td></tr>
         <tr><td><code>FormFile(key)</code></td><td>Retorna um arquivo enviado via multipart/form-data.</td></tr>
         <tr><td><code>RemoteAddr()</code></td><td>Retorna o endereço IP remoto.</td></tr>
         <tr><td><code>SetHeader(k, v)</code></td><td>Define um cabeçalho de resposta (lazy allocation).</td></tr>
@@ -314,9 +315,38 @@ func (p *CreateItem) Validate() error {
 
 app.POST("/items", func(ctx *gofast.Context, input CreateItem) (any, error) {
     return gofast.Created(map[string]string{"name": input.Name}), nil
+})
+
+type ListItemsQuery struct {
+    Limit int      `query:"limit" default:"20" min:"1" max:"100"`
+    Tags  []string `query:"tag"`
+    Sort  string   `query:"sort" default:"asc" enum:"asc,desc"`
+    Trace string   `header:"X-Trace"`
+    Token string   `cookie:"token" required:"true"`
+}
+
+app.GET("/items/{id}", func(ctx *gofast.Context, id int, q ListItemsQuery) (any, error) {
+    return gofast.OK(map[string]any{"id": id, "limit": q.Limit}), nil
+})
+
+type UploadRequest struct {
+    Title  string               `form:"title" required:"true" minlength:"3"`
+    Tags   []string             `form:"tags"`
+    Avatar gofast.UploadFile    `file:"avatar" required:"true"`
+    Docs   []*gofast.UploadFile `file:"docs" required:"false"`
+}
+
+app.POST("/upload", func(ctx *gofast.Context, input UploadRequest) (any, error) {
+    return gofast.OK(map[string]any{
+        "title": input.Title,
+        "file":  input.Avatar.Filename,
+        "docs":  len(input.Docs),
+    }), nil
 })</code></pre>
-      <p>O binding tipado suporta um corpo JSON por handler com struct/map/slice/interface conforme a assinatura compilada e permite <code>Validate() error</code>. Assinaturas genéricas fazem <code>reflect.Call</code> em cada requisição. Binding manual permanece disponível pelos helpers do Context.</p>
-      <div class="notice"><strong>Não é Pydantic:</strong> tags arbitrárias, aliases, defaults e binding automático integral de header/cookie/form/file ainda não estão implementados.</div>
+      <p>O binding tipado suporta um corpo por handler com struct/map/slice/interface conforme a assinatura compilada e permite <code>Validate() error</code>. Structs com tags <code>query</code>, <code>path</code>, <code>header</code>, <code>cookie</code>, <code>form</code> ou <code>file</code> são vinculados à requisição; os demais structs são corpo JSON. Tags suportadas: <code>default</code>, <code>required</code>, <code>enum</code>, <code>min</code>/<code>minimum</code>, <code>max</code>/<code>maximum</code>, <code>minlength</code>, <code>maxlength</code> e <code>doc</code>/<code>description</code>. Query slices aceitam valores repetidos ou separados por vírgula.</p>
+      <p>Formulários usam <code>application/x-www-form-urlencoded</code> ou <code>multipart/form-data</code>. Campos <code>file</code> aceitam <code>UploadFile</code>, <code>*UploadFile</code>, <code>[]UploadFile</code> e <code>[]*UploadFile</code>; os arquivos são fechados automaticamente ao final da requisição e os temporários do multipart são removidos. O OpenAPI gera <code>requestBody</code> com <code>format: binary</code> para arquivos.</p>
+      <p>Valores ausentes/ inválidos e corpos JSON malformados retornam <code>422</code> no formato <code>{"detail": [...]}</code>. Ponteiros são opcionais; slices não-pointer são obrigatórios por padrão e podem ser opcionais com <code>required:"false"</code>. Assinaturas genéricas fazem <code>reflect.Call</code> em cada requisição; binding manual permanece disponível pelos helpers do Context.</p>
+      <div class="notice"><strong>Escopo do binding:</strong> form/file declarativo é suportado para os tipos acima; aliases arbitrários e uploads em streaming contínuo ainda exigem os helpers do Context.</div>
     </section>
 
     <section id="di">
@@ -369,8 +399,9 @@ app.GET("/private", func(ctx *gofast.Context) (any, error) {
       <p>O tipo base é <code>func(http.Handler) http.Handler</code>. Registre middleware global com <code>app.Use(...)</code>; o router também permite middleware e herança em grupos.</p>
       <table><thead><tr><th>Componente</th><th>Descrição / status</th></tr></thead><tbody>
         <tr><td>AccessLog</td><td>Log estruturado; não inclui secrets/body.</td></tr>
-        <tr><td>Compression</td><td>Gzip baseado em Accept-Encoding.</td></tr>
+        <tr><td>Compression</td><td>Gzip condicional (respeita q=0, Vary) e ignora SSE, 204/304, HEAD e binários.</td></tr>
         <tr><td>CORS</td><td>Origins/métodos/headers, preflight, credentials e Vary.</td></tr>
+        <tr><td>SecurityHeaders</td><td>nosniff, X-Frame-Options, Referrer-Policy; HSTS/CSP opcionais.</td></tr>
         <tr><td>BodyLimit</td><td>Limita tamanho de body.</td></tr>
         <tr><td>ConcurrencyLimit</td><td>Limita simultaneidade no handler.</td></tr>
         <tr><td>MaxConnections</td><td>Limite por middleware; também há ConnState no modo single.</td></tr>
@@ -380,6 +411,9 @@ app.GET("/private", func(ctx *gofast.Context) (any, error) {
         <tr><td>RequestID</td><td>Identificação de requisição (X-Request-ID) para rastreamento.</td></tr>
         <tr><td>Timeout</td><td>Timeout por contexto com 503 Service Unavailable.</td></tr>
         <tr><td>RateLimit</td><td>Token bucket em memória por IP, configurado por <code>RateLimit("100/minute")</code>.</td></tr>
+        <tr><td>RateLimitWithStore</td><td>Janela fixa com contador compartilhado em <code>sharedstate</code> (Redis/MemoryStore); envia <code>X-RateLimit-*</code> e suporta fail-open/fail-closed.</td></tr>
+        <tr><td>RateLimitRoute</td><td>Rate limit compartilhado isolado por rota/grupo via <code>SharedRateLimitConfig.Scope</code>.</td></tr>
+        <tr><td>ConcurrencyLimit / MaxConnections</td><td>Limites de concorrência e conexões aplicáveis por rota, grupo ou globalmente.</td></tr>
       </tbody></table>
       <pre><button class="copy">Copiar</button><code>app.Use(gofast.Recovery(nil))
 app.Use(gofast.RequestID(""))
@@ -389,6 +423,22 @@ app.Use(gofast.CORS(gofast.CORSConfig{
 }))
 app.Use(gofast.Compression())
 app.Use(gofast.Timeout(10 * time.Second))</code></pre>
+      <p><code>RateLimit</code> é um token bucket por processo. Para múltiplos workers/réplicas, <code>RateLimitWithStore</code> mantém o contador em um backend <code>sharedstate</code>, aplicando uma janela fixa por cliente. Por padrão falha aberto quando o store está indisponível; use <code>FailClosed: true</code> para rejeitar.</p>
+      <pre><button class="copy">Copiar</button><code>store, err := sharedstate.NewRedisStore(sharedstate.RedisConfig{Addr: "redis:6379"})
+if err != nil {
+    log.Fatal(err)
+}
+app.Use(gofast.RateLimitWithStore("100/minute", store))</code></pre>
+      <p>Limites podem ser escopados por rota ou grupo. <code>RateLimitRoute</code> isola o contador com um escopo explícito, mantendo um orçamento por cliente em cada rota; <code>ConcurrencyLimit</code> aplicado a um grupo limita apenas aquelas rotas.</p>
+      <pre><button class="copy">Copiar</button><code>app.POST("/login", handleLogin, gofast.RateLimitRoute("10/minute", store, "POST /login"))
+app.GET("/search", handleSearch, gofast.RateLimitRoute("60/minute", store, "GET /search"))
+
+api := app.Group("/api")
+api.Use(gofast.ConcurrencyLimit(4))</code></pre>
+      <p>O campo equivalente é <code>SharedRateLimitConfig.Scope</code>. As respostas incluem <code>X-RateLimit-Limit</code>/<code>X-RateLimit-Remaining</code> e os bloqueios incluem <code>Retry-After</code>.</p>
+      <p><code>Compression</code> comprime apenas respostas comprimíveis: ignora <code>HEAD</code>, <code>204</code>/<code>304</code>, SSE (<code>text/event-stream</code>), upgrade WebSocket, corpos já codificados e tipos binários, e respeita <code>gzip;q=0</code>. Sempre envia <code>Vary: Accept-Encoding</code>.</p>
+      <p><code>SecurityHeaders</code> aplica por padrão <code>X-Content-Type-Options: nosniff</code>, <code>X-Frame-Options: DENY</code> e <code>Referrer-Policy: no-referrer</code>. HSTS (<code>HSTS</code>, <code>HSTSIncludeSubdomains</code>, <code>HSTSPreload</code>) e CSP (<code>ContentSecurityPolicy</code>) são opt-in e devem ser habilitados atrás de HTTPS.</p>
+      <p>CORS é fail-closed: <code>AllowOrigins</code> vazio não permite nenhuma origem, e <code>"*"</code> é ignorado quando <code>AllowCredentials</code> é <code>true</code> — nesse caso, liste as origens explícitas. Origens aceitas são refletidas com <code>Vary: Origin</code>.</p>
     </section>
 
     <section id="security">
@@ -402,8 +452,9 @@ app.Use(gofast.Timeout(10 * time.Second))</code></pre>
     SameSite: http.SameSiteLaxMode,
 }))</code></pre>
       <p>A sessão é stateless e armazenada em cookie autenticado/cifrado AES-GCM, limitada em tamanho. Use segredo aleatório e de alta entropia, fora do repositório. Em produção HTTPS, configure Secure/HTTPOnly/SameSite conforme seu modelo de ameaça.</p>
+      <p>O cookie carrega um <code>iat</code> validado no servidor: a expiração vale mesmo que o cliente reapresente um cookie antigo, e datas no futuro são rejeitadas.</p>
       <h3>Autenticação</h3>
-      <p>O pacote raiz fornece <code>APIKey</code> (header/query/cookie), <code>HTTPBearer</code>, <code>HTTPBasic</code> e <code>OAuth2Bearer</code> com callbacks de validação. Os dados do usuário autenticado ficam em <code>ctx.Principal()</code>.</p>
+      <p>O pacote raiz fornece <code>APIKey</code> (header/query/cookie), <code>HTTPBearer</code>, <code>HTTPBasic</code>, <code>OAuth2Bearer</code>, <code>JWTAuth</code> e <code>OAuth2PasswordBearer</code>. <code>JWTAuth</code>/<code>OAuth2PasswordBearer</code> validam tokens JWT internamente; os demais aceitam callbacks de validação. Os dados do usuário autenticado ficam em <code>ctx.Principal()</code>; quando o token é JWT, as claims validadas ficam em <code>ctx.JWTClaims()</code>.</p>
       <pre><button class="copy">Copiar</button><code>app.Use(gofast.APIKey(gofast.APIKeyConfig{
     Name:  "X-API-Key",
     In:    gofast.APIKeyHeader,
@@ -418,13 +469,140 @@ app.Use(gofast.HTTPBasic(gofast.BasicConfig{
     Username: "user",
     Password: "pass",
 }))</code></pre>
-      <p>Validação de tokens é delegada a um provedor/callback externo. Não há servidor OAuth2, emissão de JWT, refresh tokens ou autenticação OIDC completa.</p>
+      <p>JWT é suportado sem dependências externas: HS256/384/512 e RS256/384/512, validação de assinatura, <code>exp</code>, <code>nbf</code>, <code>iss</code> e <code>aud</code>, scopes e claims extras. Use <code>SignJWT</code>/<code>ParseJWT</code> para emitir e validar tokens e <code>ParseRSAPrivateKeyPEM</code>/<code>ParseRSAPublicKeyPEM</code> para carregar chaves RSA.</p>
+      <pre><button class="copy">Copiar</button><code>cfg := gofast.JWTConfig{
+    Algorithm: gofast.HS256,
+    Secret:    []byte(os.Getenv("JWT_SECRET")),
+    Issuer:    "minha-api",
+}
+
+app.Use(gofast.JWTAuth(gofast.JWTAuthConfig{Config: cfg}))
+
+token, err := gofast.SignJWT(gofast.JWTClaims{
+    Subject:   "user-1",
+    Scopes:    []string{"read"},
+    ExpiresAt: time.Now().Add(time.Hour).Unix(),
+}, cfg)
+
+app.AddSecurityScheme("OAuth2Password",
+    gofast.OAuth2PasswordBearerScheme("/token", map[string]string{"read": "Leitura"}))</code></pre>
+      <p>Também estão disponíveis os schemes OpenAPI <code>JWTSecurityScheme</code>, <code>OAuth2PasswordBearerScheme</code>, <code>OAuth2ClientCredentialsScheme</code>, <code>OAuth2AuthorizationCodeScheme</code> e <code>OAuth2ImplicitScheme</code>. A validação de tokens opacos continua delegada a um callback externo.</p>
+      <h3>Endpoint de token OAuth2</h3>
+      <p><code>OAuth2TokenEndpoint</code> implementa os grants <code>password</code>, <code>client_credentials</code>, <code>authorization_code</code> e <code>refresh_token</code>, assina access tokens com <code>JWTConfig</code>, aceita autenticação de cliente via Basic ou campos do formulário e rotaciona refresh tokens opacos. Com <code>IDToken</code> configurado, também emite ID tokens OpenID Connect. O store em memória é o padrão; para múltiplas instâncias, use um store compartilhado — o endpoint detecta o adaptador e devolve <code>500</code> em falha de backend em vez de <code>invalid_grant</code>.</p>
+      <pre><button class="copy">Copiar</button><code>app.POST("/token", gofast.OAuth2TokenEndpoint(gofast.OAuth2TokenConfig{
+    JWT:             gofast.JWTConfig{Algorithm: gofast.HS256, Secret: jwtSecret, Issuer: "minha-api"},
+    AccessTokenTTL:  time.Hour,
+    RefreshTokenTTL: 24 * time.Hour,
+    Scopes:          []string{"read", "write"},
+    PasswordGrant: func(ctx *gofast.Context, username, password string) (*gofast.Principal, error) {
+        // valide as credenciais e retorne o principal
+    },
+    ClientCredentialsGrant: func(ctx *gofast.Context, clientID, clientSecret string) (*gofast.Principal, error) {
+        // valide o cliente
+    },
+}))</code></pre>
+      <pre><button class="copy">Copiar</button><code>store, err := sharedstate.NewRedisStore(sharedstate.RedisConfig{
+    Addr:      "redis:6379",
+    Password:  os.Getenv("REDIS_PASSWORD"),
+    KeyPrefix: "checkout:",
+})
+if err != nil {
+    log.Fatal(err)
+}
+
+app.POST("/token", gofast.OAuth2TokenEndpoint(gofast.OAuth2TokenConfig{
+    // ...
+    RefreshTokens: gofast.NewSharedRefreshTokenStore(store),
+}))</code></pre>
+      <p><code>sharedstate.NewMemoryStore()</code> implementa a mesma interface para testes. <code>NewSharedOIDCAuthorizationCodeStore(store)</code> compartilha authorization codes com semântica de uso único via <code>Take</code> atômico; adaptadores context-aware (<code>OAuth2RefreshTokenContextStore</code>/<code>OIDCAuthorizationCodeContextStore</code>) podem ser implementados diretamente. O <code>RedisStore</code> usa um cliente RESP mínimo e requer Redis 6.2+ (<code>GETDEL</code>).</p>
+      <h3>OIDC e JWKS</h3>
+      <p><code>OIDCProvider</code> implementa o fluxo OpenID Connect Authorization Code completo: authorization endpoint com consentimento, PKCE (<code>S256</code>/<code>plain</code>), ID tokens, userinfo, revogação (RFC 7009), introspecção (RFC 7662), descoberta e JWKS. Registre clientes, monte os handlers e forneça os callbacks de autenticação e consentimento.</p>
+      <pre><button class="copy">Copiar</button><code>key, _ := rsa.GenerateKey(rand.Reader, 2048)
+provider := gofast.NewOIDCProvider(gofast.OIDCProviderConfig{
+    Issuer: "https://api.example",
+    JWT:    gofast.JWTConfig{Algorithm: gofast.RS256, PrivateKey: key, KeyID: "kid-1"},
+    Clients: []gofast.OIDCClient{{
+        ID:           "web",
+        Secret:       "s3cr3t",
+        RedirectURIs: []string{"https://app.example/callback"},
+        Scopes:       []string{"openid", "profile", "email"},
+    }},
+    Authenticate: func(ctx *gofast.Context) (*gofast.Principal, bool) {
+        return principalFromSession(ctx)
+    },
+    Consent: func(ctx *gofast.Context, req gofast.OIDCAuthorizationRequest) (bool, error) {
+        return renderConsentPage(ctx, req)
+    },
+    JWKS: gofast.NewJSONWebKeySet(gofast.RSAJSONWebKey(&amp;key.PublicKey, "kid-1", "RS256")),
+})
+
+app.GET("/authorize", provider.AuthorizationHandler())
+app.POST("/authorize", provider.AuthorizationHandler()) // POST do formulário de consentimento
+app.POST("/token", provider.TokenHandler())
+app.GET("/userinfo", provider.UserInfoHandler())
+app.POST("/revoke", provider.RevocationHandler())
+app.POST("/introspect", provider.IntrospectionHandler())
+app.GET("/jwks", provider.JWKSHandler())
+app.GET("/.well-known/openid-configuration", provider.DiscoveryHandler())</code></pre>
+      <p>Clientes públicos exigem PKCE. <code>Login</code> trata navegadores não autenticados (normalmente redirecionando para a página de login), <code>Consent</code> decide a autorização e <code>EndpointAuth</code> protege opcionalmente revogação e introspecção. <code>VerifyIDToken</code> valida assinatura, audience, nonce e <code>token_use</code>.</p>
+      <h4>Consentimento embutido</h4>
+      <p>Com <code>RequireConsent: true</code> e <code>Consent</code> nil, o próprio <code>AuthorizationHandler</code> renderiza uma página de consentimento com os scopes solicitados. O POST é protegido por cookie CSRF double-submit; com <code>ConsentStore</code> configurado, aprovações são lembradas. <code>prompt=consent</code> força a página e <code>prompt=none</code> devolve <code>consent_required</code> quando não há aprovação prévia.</p>
+      <pre><button class="copy">Copiar</button><code>provider := gofast.NewOIDCProvider(gofast.OIDCProviderConfig{
+    // ...
+    RequireConsent: true,
+    ConsentStore:   gofast.NewMemoryOIDCConsentStore(),
+    ConsentTTL:     30 * 24 * time.Hour, // padrão
+})
+
+app.GET("/authorize", provider.AuthorizationHandler())
+app.POST("/authorize", provider.AuthorizationHandler())</code></pre>
+      <h4>Registro dinâmico de clientes</h4>
+      <p>Um <code>Registration</code> não nil habilita <code>POST /register</code> (RFC 7591) e emite <code>registration_access_token</code> para leitura/remoção via RFC 7592. Redirect URIs devem ser absolutas, sem fragmento e usar <code>https</code> por padrão; <code>http</code> é aceito em loopback. O endpoint é publicado na descoberta.</p>
+      <pre><button class="copy">Copiar</button><code>provider := gofast.NewOIDCProvider(gofast.OIDCProviderConfig{
+    // ...
+    Registration: &amp;gofast.OIDCRegistrationConfig{
+        InitialAccessToken: os.Getenv("OIDC_REGISTRATION_TOKEN"),
+        AllowPublicClients: true,
+        DefaultScopes:      []string{"openid", "profile"},
+        ClientSecretTTL:    90 * 24 * time.Hour,
+    },
+    RegistrationEndpoint: "https://api.example/register",
+})
+
+app.POST("/register", provider.RegistrationHandler())
+app.GET("/register/{client_id}", provider.RegistrationManagementHandler())
+app.DELETE("/register/{client_id}", provider.RegistrationManagementHandler())</code></pre>
+      <p>Com múltiplas instâncias, aponte o provedor para stores compartilhados: codes, refresh tokens, clientes registrados e consentimentos ficam consistentes entre workers.</p>
+      <pre><button class="copy">Copiar</button><code>provider := gofast.NewOIDCProvider(gofast.OIDCProviderConfig{
+    // ...
+    AuthorizationCodes: gofast.NewSharedOIDCAuthorizationCodeStore(store),
+    RefreshTokens:      gofast.NewSharedRefreshTokenStore(store),
+    ClientStore:        gofast.NewSharedOIDCClientStore(store),
+    ConsentStore:       gofast.NewSharedOIDCConsentStore(store),
+})</code></pre>
+      <p>Para validar tokens de um provedor externo, <code>JWKSHandler</code> e <code>RSAJSONWebKey</code> publicam as chaves; <code>NewJWKSProvider</code> com <code>JWTConfig.KeyFunc</code> valida tokens RS* pelo <code>kid</code> com cache; e <code>FetchOIDCDiscovery</code> busca e valida o documento de um issuer. Use <code>JWTConfig.KeyID</code> para incluir o <code>kid</code> no header dos tokens assinados.</p>
+      <pre><button class="copy">Copiar</button><code>key, _ := rsa.GenerateKey(rand.Reader, 2048)
+set := gofast.NewJSONWebKeySet(gofast.RSAJSONWebKey(&amp;key.PublicKey, "kid-1", "RS256"))
+
+app.GET("/jwks", gofast.JWKSHandler(set))
+app.GET("/.well-known/openid-configuration", gofast.OIDCDiscoveryEndpoint(gofast.OIDCDiscoveryConfig{
+    Issuer:        "https://api.example",
+    TokenEndpoint: "https://api.example/token",
+    JWKSURI:       "https://api.example/jwks",
+}))
+
+provider := gofast.NewJWKSProvider("https://issuer.example/jwks")
+claims, err := gofast.ParseJWT(token, gofast.JWTConfig{
+    Algorithm: gofast.RS256,
+    KeyFunc:   provider.KeyFunc(),
+})</code></pre>
     </section>
 
     <section id="openapi">
       <h2>OpenAPI e documentação</h2>
-      <p><code>app.OpenAPI()</code> gera um objeto OpenAPI 3.1 básico. Use <code>RouteOption</code> para informar tags, summary, description, operation ID, responses, deprecated e security. Registre schemes com <code>app.AddSecurityScheme</code>.</p>
-      <p>Rotas internas: <code>/openapi.json</code>, <code>/docs</code> e <code>/redoc</code>.</p>
+      <p><code>app.OpenAPI()</code> gera um objeto OpenAPI 3.1. Use <code>RouteOption</code> para informar tags, summary, description, operation ID, responses, deprecated e security. Registre schemes com <code>app.AddSecurityScheme</code>.</p>
+      <p>Schemas são inferidos dos tipos Go: parâmetros declarativos viram <code>parameters</code>, structs de corpo viram <code>requestBody</code> e <code>gofast.ResponseModel</code>/<code>ResponseFor</code> viram <code>responses</code>. Corpos com tags <code>form</code>/<code>file</code> geram <code>application/x-www-form-urlencoded</code> ou <code>multipart/form-data</code>, com <code>format: binary</code> para arquivos. Tipos nomeados são registrados em <code>components.schemas</code> e referenciados com <code>$ref</code>; rotas com parâmetros ou corpo recebem a resposta <code>422</code> <code>HTTPValidationError</code>.</p>
+      <p>Rotas internas: <code>/openapi.json</code>, <code>/docs</code> e <code>/redoc</code>. Em produção, desabilite-as com <code>gofast.DisableDocs()</code> ou personalize os caminhos com <code>OpenAPIURL</code>, <code>DocsURL</code> e <code>RedocURL</code>.</p>
       <pre><button class="copy">Copiar</button><code>app.AddSecurityScheme("BearerAuth", gofast.SecurityScheme{
     Type:             "http",
     Scheme:           "bearer",
@@ -433,23 +611,27 @@ app.Use(gofast.HTTPBasic(gofast.BasicConfig{
 })
 
 app.AddSecurityScheme("ApiKey", gofast.APIKeyScheme("X-API-Key", gofast.APIKeyHeader, "API Key no header"))</code></pre>
-      <div class="notice"><strong>Schema limitado:</strong> a biblioteca ainda não infere completamente request/response schemas dos tipos Go. ResponseModel não gera JSON Schema automaticamente; callbacks, webhooks e exemplos automáticos não estão implementados.</div>
+      <div class="notice"><strong>Schema automático:</strong> <code>ResponseModel</code>/<code>ResponseFor</code>, parâmetros query/path/header/cookie, corpos JSON e formulários form/file geram schemas a partir dos tipos Go. Callbacks, webhooks e exemplos automáticos ainda não estão implementados.</div>
     </section>
 
     <section id="streaming">
       <h2>WebSocket e streaming</h2>
-      <p>WebSocket oferece handshake/upgrade e frames básicos de texto, binário, JSON, ping/pong, close, limites e deadlines. O upgrade valida a origem por padrão (same-origin, configurável via <code>WebSocketOptions</code>). Não há fragmentação completa, subprotocolos nem extensões de compressão.</p>
-      <pre><button class="copy">Copiar</button><code>app.GET("/ws", func(ctx *gofast.Context, conn gofast.WebSocketConn) error {
+      <p>WebSocket oferece handshake/upgrade, frames de texto, binário e JSON, ping/pong, close com código e motivo (<code>*WebSocketDisconnect</code>), remontagem de mensagens fragmentadas, negociação de subprotocolos, limites e deadlines. O upgrade valida a origem por padrão (same-origin, configurável via <code>WebSocketOptions</code>). Extensões de compressão como <code>permessage-deflate</code> ainda não são suportadas.</p>
+      <pre><button class="copy">Copiar</button><code>app.WebSocket("/ws", func(conn *gofast.WebSocketConn) error {
     for {
-        msg, err := conn.ReadJSON()
+        msg, err := conn.ReadText()
         if err != nil {
+            var disconnect *gofast.WebSocketDisconnect
+            if errors.As(err, &amp;disconnect) {
+                log.Printf("close %d: %s", disconnect.Code, disconnect.Reason)
+            }
             return err
         }
-        if err := conn.WriteJSON(msg); err != nil {
+        if err := conn.WriteText(msg); err != nil {
             return err
         }
     }
-})</code></pre>
+}, gofast.WebSocketOptions{Subprotocols: []string{"chat"}})</code></pre>
       <p>SSE e streaming genérico são fornecidos por <code>SSE</code>, <code>SSEWithHeartbeat</code>, <code>WriteEvent</code>, <code>Stream</code> e <code>StreamWithContentType</code>. Em deploy, ajuste os timeouts do servidor e do reverse proxy para conexões longas.</p>
     </section>
 
@@ -491,17 +673,20 @@ if err := app.Run(cfg); err != nil {
     log.Fatal(err)
 }</code></pre>
       <p>Single-process usa <code>net/http.Server</code>, bloqueia até shutdown/erro, suporta TCP/UDS/FD, TLS e mTLS, timeouts HTTP, keep-alive, limites, proxy headers e trusted hosts. <code>App.Serve(ctx, listener)</code> permite listener externo e cancelamento por contexto.</p>
+      <p>Defaults quando o campo é zero: <code>ReadHeaderTimeout</code> 5s, <code>IdleTimeout</code> 75s, <code>MaxHeaderBytes</code> 1 MiB, <code>GracefulTimeout</code> 30s, <code>ShutdownHooksTimeout</code> 10s e <code>DrainTimeout</code> 5s. <code>ReadTimeout</code>/<code>WriteTimeout</code> ficam em <code>0</code> (sem limite) para não quebrar SSE/streaming/WebSocket; defina-os em APIs sem streaming.</p>
+      <p>No shutdown o servidor para de aceitar conexões e drena as requisições em andamento. Se <code>GracefulTimeout</code> expirar, as conexões restantes são fechadas à força para o processo não ficar pendurado. Panics são isolados por requisição: antes da resposta começar o cliente recebe <code>500</code> JSON; depois de uma escrita parcial a conexão é abortada em vez de entregar corpo truncado.</p>
       <h3>Configuração suportada e limites</h3>
       <table><thead><tr><th>Recurso</th><th>Estado</th></tr></thead><tbody>
         <tr><td>Timeouts HTTP / MaxHeaderBytes / Keep-Alive</td><td><span class="pill done">Implementado</span></td></tr>
         <tr><td>TLS e client CA / mTLS no single process</td><td><span class="pill done">Implementado</span></td></tr>
+        <tr><td>Shutdown com drain + force-close</td><td><span class="pill done">Implementado</span></td></tr>
         <tr><td>MaxConnections / ConcurrencyLimit / MaxBodyBytes</td><td><span class="pill done">Implementado</span></td></tr>
         <tr><td>Proxy headers / TrustedHosts</td><td><span class="pill done">Implementado</span></td></tr>
         <tr><td>HTTP/2 / h2c</td><td><span class="pill done">Implementado</span></td></tr>
         <tr><td>Hot reload</td><td><span class="pill done">Implementado</span></td></tr>
         <tr><td>Backlog / ReusePort</td><td><span class="pill missing">Campo sem efeito</span></td></tr>
         <tr><td>EnvPrefix / ConfigFile / AppEnvFile</td><td><span class="pill missing">Não implementado</span></td></tr>
-        <tr><td>AccessLogColors / AccessFormatter / ErrorLogger</td><td><span class="pill partial">Não integrado</span></td></tr>
+        <tr><td>AccessLogColors / AccessFormatter</td><td><span class="pill partial">Não integrado</span></td></tr>
         <tr><td>Workers + TLS por worker</td><td><span class="pill done">Implementado</span></td></tr>
       </tbody></table>
       <div class="notice"><strong>Importante:</strong> <code>Run</code> retorna erro explícito para configurações inválidas. O CLI <code>dev</code> inicia em modo debug com hot reload.</div>
@@ -519,10 +704,11 @@ if err := app.Run(cfg); err != nil {
       <table><thead><tr><th>Comando</th><th>Comportamento</th></tr></thead><tbody>
         <tr><td><code>run</code></td><td>Inicia o servidor com endereço, workers e nível de log configuráveis.</td></tr>
         <tr><td><code>dev</code></td><td>Inicia com log debug e hot reload.</td></tr>
-        <tr><td><code>openapi</code></td><td>Imprime ou exporta o documento OpenAPI.</td></tr>
-        <tr><td><code>routes</code></td><td>Lista método, caminho e operation ID/summary.</td></tr>
+        <tr><td><code>openapi</code></td><td>Imprime ou exporta o documento OpenAPI; aceita <code>--out</code> e <code>--indent</code>.</td></tr>
+        <tr><td><code>routes</code></td><td>Lista método, caminho e operation ID/summary; aceita <code>--json</code> e <code>--out</code>.</td></tr>
         <tr><td><code>version</code></td><td>Exibe a versão reportada pelo CLI.</td></tr>
         <tr><td><code>health</code></td><td>Avalia liveness, readiness e health checkers registrados.</td></tr>
+        <tr><td><code>help</code></td><td>Exibe a ajuda (também aceita <code>--help</code> e <code>-h</code>).</td></tr>
       </tbody></table>
       <pre><button class="copy">Copiar</button><code>func main() {
     app := buildApp()
@@ -532,45 +718,93 @@ if err := app.Run(cfg); err != nil {
 
     <section id="testing">
       <h2>Testes e benchmarks</h2>
-      <p><code>NewTestClient(app)</code> cria um <code>httptest.Server</code> real em loopback, mantém cookies e oferece <code>Get</code>, <code>PostJSON</code>, <code>PostForm</code>, <code>PostMultipart</code>, <code>NewRequest</code> e <code>Do</code>. Não possui client WebSocket/SSE especializado.</p>
+      <p><code>NewTestClient(app)</code> cria um <code>httptest.Server</code> real em loopback, mantém cookies e oferece <code>Get</code>, <code>PostJSON</code>, <code>PostForm</code>, <code>PostMultipart</code>, <code>PostMultipartFiles</code>, <code>NewRequest</code> e <code>Do</code>. Também inclui <code>WebSocket</code> (frames text/binary/JSON, subprotocolos e close) e <code>SSE</code> (leitor de eventos com <code>Next</code>), ambos falando o protocolo real contra o servidor de teste.</p>
+      <pre><button class="copy">Copiar</button><code>client := gofast.NewTestClient(app)
+defer client.Close()
+
+ws, err := client.WebSocket("/ws")
+if err != nil { ... }
+defer ws.Close()
+ws.WriteText("hello")
+msg, _ := ws.ReadText()
+
+events, err := client.SSE("/events")
+if err != nil { ... }
+defer events.Close()
+for {
+    event, err := events.Next()
+    if errors.Is(err, io.EOF) { break }
+    if err != nil { ... }
+    fmt.Println(event.Event, event.Data)
+}</code></pre>
       <pre><button class="copy">Copiar</button><code>go test ./...
 go test -race ./...
 go vet ./...
 go test ./... -cover
 go test -run=^$ -bench=. -benchmem
 
+# latência de ponta a ponta (opt-in)
+GOFAST_BENCH_LATENCY=1 go test -run TestHTTPLatencyPercentiles -v .
+
 go test -run=^$ -fuzz=FuzzTrieLookup -fuzztime=10s</code></pre>
-      <p>O projeto contém fuzz targets para extração de parâmetros, parser do rate limit e lookup da trie, além de microbenchmarks para handler nativo e rotas GoFastAPI. Na validação deste snapshot, <code>go test</code>, <code>go test -race</code> e <code>go vet</code> passaram.</p>
-      <table><thead><tr><th>Microbenchmark</th><th>ns/op</th><th>B/op</th><th>allocs/op</th></tr></thead><tbody>
-        <tr><td>HTTP handler direto</td><td>2.330</td><td>1.232</td><td>16</td></tr>
-        <tr><td>GoFastAPI estática</td><td>2.571</td><td>1.488</td><td>19</td></tr>
-        <tr><td>GoFastAPI dinâmica</td><td>2.914</td><td>2.416</td><td>23</td></tr>
-        <tr><td>GoFastAPI JSON</td><td>1.015</td><td>352</td><td>9</td></tr>
+      <p>O projeto contém fuzz targets para extração de parâmetros, parser do rate limit e lookup da trie, além de benchmarks in-process, de transporte TCP em loopback e de latência. A suíte cobre paridade semântica do fast path de query string com <code>net/url</code> (valores repetidos, <code>+</code>, <code>%XX</code>, <code>;</code> e escapes inválidos). Na validação deste snapshot, <code>go test</code>, <code>go test -race</code> e <code>go vet</code> passaram.</p>
+      <table><thead><tr><th>Cenário in-process</th><th>Antes B/op</th><th>Depois B/op</th><th>Antes allocs</th><th>Depois allocs</th></tr></thead><tbody>
+        <tr><td>Rota estática</td><td>248</td><td>296</td><td>5</td><td>5</td></tr>
+        <tr><td>Rota dinâmica</td><td>1.032</td><td>328</td><td>11</td><td>6</td></tr>
+        <tr><td>Query params (binding em struct)</td><td>2.936</td><td>1.368</td><td>53</td><td>33</td></tr>
+        <tr><td>Corpo JSON (binding em struct)</td><td>1.608</td><td>1.656</td><td>26</td><td>26</td></tr>
       </tbody></table>
-      <p class="muted">Ambiente desta medição interna em memória: Linux/AMD64, Go 1.23.2, Intel Xeon Platinum 8573C, GOMAXPROCS=2, quota cgroup de 2 CPUs e limite de RAM de 4 GiB. Estes microbenchmarks não são a mesma bateria nem o mesmo ambiente dos benchmarks HTTP comparativos apresentados na seção <a href="#performance">Performance comparativa</a>; não representam RPS TCP.</p>
+      <p class="muted">Ambiente desta medição: Windows/AMD64, Intel Core i5-1334U, Go 1.26.11, <code>GOMAXPROCS=1</code>, <code>-benchtime=500ms -count=5</code>. "Antes" é o hot path anterior (chave de rota concatenada, trie clonando mapas, <code>URL.Query()</code> reparseada por campo e <code>JSONResponse</code> alocada para renderizar dados brutos). Alocações são determinísticas e servem como evidência principal; <code>ns/op</code> oscila com a frequência da CPU. A rota estática cresceu 48 B porque o <code>Context</code> passou a carregar os caches de query e de parâmetros. Estes microbenchmarks não são a mesma bateria nem o mesmo ambiente dos benchmarks HTTP comparativos da seção <a href="#performance">Performance comparativa</a>; não representam RPS TCP.</p>
     </section>
 
     <section id="observability">
       <h2>Observabilidade</h2>
-      <p>O pacote <code>observability</code> fornece métricas e instrumentação para a aplicação GoFastAPI, sem dependências externas:</p>
+      <p>A aplicação expõe métricas Prometheus e tracing W3C de forma opt-in, sem dependências externas obrigatórias:</p>
+      <pre><button class="copy">Copiar</button><code>app := gofast.New(
+    gofast.WithMetrics(),              // GET /metrics (texto Prometheus)
+    gofast.WithTracing(),              // span por requisição
+    gofast.WithSpanExporter(recorder), // exportador plugável
+)</code></pre>
+      <p>Métricas coletadas: <code>http_requests_total</code>, <code>http_request_duration_seconds</code>, <code>http_response_size_bytes</code>, <code>http_requests_in_flight</code> e <code>http_panics_total</code>. O label <code>route</code> usa o padrão resolvido (ex: <code>/items/{id}</code>) em vez da URL concreta, mantendo baixa cardinalidade. Personalize o endpoint com <code>WithMetricsPath("/internal/metrics")</code> ou desabilite a rota com <code>WithMetricsPath("")</code>; o registro em memória continua acessível via <code>app.Metrics()</code>.</p>
+      <p>O tracing propaga <code>traceparent</code>/<code>tracestate</code>, reutiliza o trace ID recebido e exporta spans com <code>http.method</code>, <code>http.route</code>, <code>http.status_code</code>, <code>service.name</code> e <code>service.version</code>. Handlers leem o trace ativo com <code>ctx.TraceID()</code>. Exportadores implementam <code>gofast.SpanExporter</code>; <code>gofast.NewSpanRecorder(n)</code> é um exportador em memória para testes e diagnóstico.</p>
       <table><thead><tr><th>Componente</th><th>Descrição</th></tr></thead><tbody>
+        <tr><td><code>Registry</code></td><td>Registro de métricas com labels, contadores, gauges e histogramas; exposição Prometheus.</td></tr>
         <tr><td><code>Counter</code></td><td>Contador monotônico seguro para uso concorrente (ex: requisições totais, panics).</td></tr>
         <tr><td><code>Gauge</code></td><td>Medidor sobe/desce via operações atômicas (ex: requisições em voo).</td></tr>
-        <tr><td><code>Histogram</code></td><td>Registra medições de duração/tamanho com estatísticas básicas (contagem, soma, min, max, média, buckets).</td></tr>
-        <tr><td><code>Metrics</code></td><td>Agregador de <code>RequestsTotal</code>, <code>RequestsDuration</code>, <code>RequestsInFlight</code>, <code>ResponsesByStatus</code> e <code>PanicsTotal</code>.</td></tr>
-        <tr><td><code>Observability</code></td><td>Encapsula métricas com flag <code>enabled</code> e middleware de instrumentação.</td></tr>
+        <tr><td><code>Histogram</code></td><td>Registra medições de duração/tamanho com contagem, soma, min, max, média e buckets.</td></tr>
+        <tr><td><code>Observability</code></td><td>Primitiva de baixo nível com <code>Metrics</code> e middleware próprio.</td></tr>
       </tbody></table>
-      <p>O middleware de observabilidade captura automaticamente:</p>
-      <ul>
-        <li>Total de requisições por método, rota e status.</li>
-        <li>Duração de cada requisição (histograma em nanossegundos).</li>
-        <li>Requisições em voo (in-flight) em tempo real.</li>
-        <li>Total de panics recuperados.</li>
-      </ul>
-      <pre><button class="copy">Copiar</button><code>import "github.com/Romario-Francisco-Soares/GoFastApi/observability"
+      <p><code>Registry.Merge</code> e <code>observability.MergeRegistries</code> consolidam métricas de múltiplos workers/réplicas: contadores e gauges são somados; histogramas somam count, sum e buckets. Tipos ou buckets incompatíveis retornam erro. Spans OTLP de cada worker já chegam correlacionados por <code>trace_id</code> no backend.</p>
+      <pre><button class="copy">Copiar</button><code>merged, err := observability.MergeRegistries(workerA, workerB)
+if err != nil {
+    log.Fatal(err)
+}
+http.Handle("/metrics", merged.Handler())</code></pre>
+      <pre><button class="copy">Copiar</button><code>recorder := gofast.NewSpanRecorder(0)
+app := gofast.New(gofast.WithSpanExporter(recorder))
 
-obs := observability.NewObservability(true)
-app.Use(obs.Middleware())</code></pre>
+app.GET("/hello", func(ctx *gofast.Context) (any, error) {
+    return gofast.OK(map[string]string{"trace_id": ctx.TraceID()}), nil
+})</code></pre>
+      <p>Para produção, <code>NewOTLPExporter</code> envia spans a qualquer backend OTLP/HTTP (OpenTelemetry Collector, Jaeger via OTLP, Tempo) em JSON, sem dependências externas. O envio é assíncrono e em lotes, com retentativas, fila limitada e flush no shutdown.</p>
+      <pre><button class="copy">Copiar</button><code>exporter, err := gofast.NewOTLPExporter(gofast.OTLPExporterConfig{
+    Endpoint:      "http://localhost:4318", // URL base do coletor
+    ServiceName:   "checkout",
+    BatchSize:     512,
+    FlushInterval: 5 * time.Second,
+    Headers:       map[string]string{"Authorization": "Bearer " + token},
+})
+if err != nil {
+    log.Fatal(err)
+}
+
+app := gofast.New(gofast.WithOTLPExporter(exporter))</code></pre>
+      <p><code>WithOTLPExporter</code> habilita o tracing e registra o flush do exportador no shutdown da aplicação. Chame <code>exporter.Shutdown(ctx)</code> manualmente quando a app não for encerrada por <code>Shutdown</code>. <code>Stats()</code> reporta lotes exportados, descartados e falhos; <code>Flush(ctx)</code> força um envio imediato.</p>
+      <p>O mesmo exportador também envia métricas. <code>WithOTLPMetrics</code> faz snapshots do registro e publica contadores, gauges e histogramas cumulativos em <code>/v1/metrics</code> (OTLP/HTTP JSON), no mesmo ciclo de batching/flush:</p>
+      <pre><button class="copy">Copiar</button><code>app := gofast.New(
+    gofast.WithOTLPMetrics(exporter), // exporta para /v1/metrics
+)</code></pre>
+      <p><code>WithOTLPMetrics</code> habilita a coleta sem expor a rota Prometheus; adicione <code>WithMetrics()</code> quando também quiser <code>GET /metrics</code>. Histogramas usam temporariedade cumulative e <code>bucketCounts</code> derivados dos snapshots do <code>Registry</code>, que agora expõe <code>Snapshot()</code> para exportadores externos.</p>
     </section>
 
     <section id="config">
@@ -602,6 +836,91 @@ reloader := hotreload.NewHotReloader(app, []string{"."}, 1*time.Second)
 reloader.Start()
 defer reloader.Stop()</code></pre>
       <p>Quando <code>cfg.Reload = true</code> é definido no <code>ServerConfig</code>, o <code>App.Run()</code> inicia automaticamente o hot reloader, que monitora arquivos <code>.go</code> nos diretórios configurados, recompila o pacote main com <code>go build</code> e inicia um novo processo com o binário atualizado. Se a compilação falhar, o servidor atual continua atendendo.</p>
+    </section>
+
+    <section id="releases">
+      <h2>Versionamento e releases</h2>
+      <p>O projeto segue <a href="https://semver.org/lang/pt-BR/">Semantic Versioning</a> e mantém o histórico no <a href="https://github.com/Romario-Francisco-Soares/GoFastApi/blob/main/CHANGELOG.md">CHANGELOG.md</a>. Enquanto a série é <code>0.y.z</code>, a API pública pode mudar em releases menores; mudanças incompatíveis são sempre destacadas no changelog.</p>
+      <div class="grid2">
+        <div class="card"><h3>Fonte única de versão</h3><p><code>gofast.FrameworkVersion</code> alimenta o OpenAPI, o atributo <code>service.version</code> do tracing e o comando <code>version</code> da CLI. Builds customizados podem sobrescrever o valor via <code>-ldflags</code>.</p></div>
+        <div class="card"><h3>Instalação e pin</h3><p>Use <code>@latest</code> para experimentar e <code>@v0.2.x</code> em produção. O módulo exige Go 1.26.11 ou mais novo.</p></div>
+      </div>
+      <pre><button class="copy">Copiar</button><code>go get github.com/Romario-Francisco-Soares/GoFastApi@latest
+go install github.com/Romario-Francisco-Soares/GoFastApi/cmd/server@latest
+
+# o binário instalado se chama "server"
+server version   # GoFastAPI v0.2.0</code></pre>
+      <h3>Automação de release</h3>
+      <ul>
+        <li><strong>Tag <code>vX.Y.Z</code></strong> dispara o workflow de release, que confere a tag contra <code>version.go</code>, roda testes e <code>go vet</code>.</li>
+        <li><strong>Artefatos</strong>: servidor de exemplo para Linux, macOS e Windows (amd64/arm64), com <code>checksums.txt</code> e notas geradas automaticamente.</li>
+        <li><strong>Documentação</strong>: cada push em <code>main</code> publica <code>docs/</code> no GitHub Pages.</li>
+        <li><strong>Dependências</strong>: Dependabot acompanha o módulo Go e as GitHub Actions.</li>
+      </ul>
+      <div class="perf-table-wrap"><table class="perf-table"><thead><tr><th>Série</th><th>Suporte</th><th>Observação</th></tr></thead><tbody>
+        <tr><td><code>0.2.x</code></td><td>Correções de segurança</td><td>Série atual</td></tr>
+        <tr><td><code>0.1.x</code></td><td>Correções de segurança</td><td>Série anterior</td></tr>
+        <tr><td><code>&lt; 0.1</code></td><td>Não suportada</td><td>Atualize antes de reportar</td></tr>
+      </tbody></table></div>
+      <p class="muted">Reporte vulnerabilidades em privado pelo <a href="https://github.com/Romario-Francisco-Soares/GoFastApi/security/advisories/new">GitHub Security Advisories</a>. O fluxo de contribuição, incluindo o processo de release, está no <a href="https://github.com/Romario-Francisco-Soares/GoFastApi/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a>.</p>
+    </section>
+
+    <section id="production">
+      <h2>Produção: checklist e hardening</h2>
+      <p class="lead">O servidor embutido aplica defaults seguros, mas cada implantação precisa revisar limites, timeouts, TLS, workers e observabilidade. Esta seção reúne o checklist mínimo e as ferramentas para validar o comportamento sob carga.</p>
+
+      <div class="grid2">
+        <div class="card">
+          <h3>Servidor e limites</h3>
+          <ul>
+            <li><strong>TLS/mTLS</strong>: use <code>MinTLSVersion</code> 1.2+ e nunca desabilite a verificação de certificados de clientes.</li>
+            <li><strong>Timeouts</strong>: mantenha <code>ReadHeaderTimeout</code> e <code>IdleTimeout</code>; habilite <code>ReadTimeout</code>/<code>WriteTimeout</code> quando o perfil de tráfego permitir.</li>
+            <li><strong>Corpo e headers</strong>: <code>MaxBodyBytes</code> e <code>MaxHeaderBytes</code> limitam abuso; <code>middleware.BodyLimit</code> rejeita excessos antes do handler.</li>
+            <li><strong>Concorrência</strong>: <code>ConcurrencyLimit</code> e <code>MaxConnections</code> aplicam backpressure com 503 em vez de esgotar memória.</li>
+            <li><strong>Workers</strong>: <code>Workers &gt; 1</code> usa o supervisor; um worker morto é reiniciado. Com múltiplos workers/réplicas, use <code>sharedstate</code> para OIDC/refresh tokens e rate limit.</li>
+            <li><strong>Estado compartilhado</strong>: Redis (ou outro <code>sharedstate.Store</code>) evita códigos/tokens órfãos e contadores divergentes entre instâncias.</li>
+            <li><strong>Shutdown</strong>: <code>SIGTERM</code> drena requisições em andamento até <code>GracefulTimeout</code>.</li>
+          </ul>
+        </div>
+        <div class="card">
+          <h3>Observabilidade e profiling</h3>
+          <ul>
+            <li><strong>Métricas</strong>: <code>WithMetrics()</code> expõe <code>/metrics</code> em formato Prometheus com labels de rota e status; agregue workers com <code>observability.MergeRegistries</code>. Use <code>WithOTLPMetrics(exporter)</code> para enviar as mesmas métricas em <code>/v1/metrics</code> (OTLP/HTTP).</li>
+            <li><strong>Tracing</strong>: <code>WithTracing()</code> propaga W3C <code>traceparent</code> e exporta spans via <code>SpanExporter</code> (OTLP por worker).</li>
+            <li><strong>pprof</strong>: <code>WithPprof(path)</code> é opt-in e desabilitado por padrão; exponha apenas em rede interna ou atrás de autenticação.</li>
+            <li><strong>Access log</strong>: útil em diagnóstico, mas caro em regime de alto RPS; direcione para um coletor ou desabilite em produção.</li>
+            <li><strong>Health checks</strong>: <code>/health/live</code> e <code>/health/ready</code> para liveness/readiness.</li>
+          </ul>
+        </div>
+      </div>
+
+      <h3>Checklist mínimo</h3>
+      <div class="perf-table-wrap"><table class="perf-table"><thead><tr><th>Item</th><th>Padrão</th><th>Ação recomendada</th></tr></thead><tbody>
+        <tr><td>TLS</td><td><code>MinTLSVersion</code> 1.2</td><td>Use certificado válido; mTLS para tráfego interno sensível.</td></tr>
+        <tr><td>Read header / idle</td><td>5 s / 75 s</td><td>Mantenha ou reduza conforme o proxy reverso.</td></tr>
+        <tr><td>Read / write timeout</td><td>0 (desabilitado)</td><td>Habilite quando não houver streaming/SSE/WebSocket.</td></tr>
+        <tr><td>Corpo máximo</td><td>10 MiB</td><td>Ajuste ao maior payload esperado; retorne 413.</td></tr>
+        <tr><td>Headers máximos</td><td>1 MiB</td><td>Reduza se o proxy já impõe limite menor.</td></tr>
+        <tr><td>Conexões / concorrência</td><td>10.000 / 1.000</td><td>Ajuste à memória e ao tempo de resposta tolerado.</td></tr>
+        <tr><td>Graceful shutdown</td><td>30 s</td><td>Alinhe ao termination grace period do orquestrador.</td></tr>
+        <tr><td>Workers</td><td>1</td><td>Use <code>Workers &gt; 1</code> apenas com supervisor e portas compartilhadas.</td></tr>
+      </tbody></table></div>
+
+      <h3>Profiling opt-in</h3>
+      <p>Os endpoints de <code>net/http/pprof</code> não existem por padrão. Habilite explicitamente e proteja o caminho:</p>
+      <pre><button class="copy">Copiar</button><code>app := gofast.New(
+    gofast.WithPprof("/debug/pprof"), // padrão: /debug/pprof
+)</code></pre>
+      <pre><button class="copy">Copiar</button><code># CPU, heap, goroutine, allocs, block, mutex, trace...
+go tool pprof http://127.0.0.1:8000/debug/pprof/profile?seconds=30</code></pre>
+
+      <h3>Validação sob carga</h3>
+      <p>O repositório inclui um gerador de carga sem dependências e um alvo reproduzível. Rode o alvo sem access log/métricas para medir o custo do framework, depois repita com a configuração real de produção:</p>
+      <pre><button class="copy">Copiar</button><code>go run ./loadtest/benchserver -addr 127.0.0.1:18080
+go run ./loadtest -url http://127.0.0.1:18080/ -c 64 -d 10s
+go run ./loadtest -url http://127.0.0.1:18080/items/42 -c 64 -d 10s -json</code></pre>
+      <p>O CI também compara <code>allocs/op</code> e <code>B/op</code> com o baseline em <code>testdata/benchmarks/baseline.json</code> via <code>internal/benchcheck</code>. Alocações são estritas; <code>B/op</code> tem tolerância de 10%; <code>ns/op</code> é ignorado por ser ruidoso.</p>
+      <p class="muted">Detalhes, flags e resultados de referência estão em <a href="https://github.com/Romario-Francisco-Soares/GoFastApi/blob/main/loadtest/README.md">loadtest/README.md</a>.</p>
     </section>
 
     <section id="performance">
@@ -650,6 +969,37 @@ defer reloader.Stop()</code></pre>
         <tr><td>FastAPI Python</td><td>107–110 MB</td><td>4 GiB</td></tr>
       </tbody></table></div>
       <p>O FastAPI utilizou aproximadamente 7 a 9 vezes mais RSS que as implementações Go, considerando os intervalos observados.</p>
+
+      <h3>Hot path: otimizações da Fase 5 (in-process)</h3>
+      <p>Medição A/B com o mesmo harness, comparando o hot path anterior com o atual. As alocações por requisição são determinísticas e por isso são a evidência principal; <code>ns/op</code> varia com a frequência e o estado de energia da CPU.</p>
+      <div class="perf-table-wrap"><table class="perf-table"><thead><tr><th>Cenário in-process</th><th>Antes B/op</th><th>Depois B/op</th><th>Antes allocs</th><th>Depois allocs</th></tr></thead><tbody>
+        <tr><td>Rota estática</td><td>248</td><td>296</td><td>5</td><td>5</td></tr>
+        <tr><td>Rota dinâmica</td><td>1.032</td><td>328</td><td>11</td><td>6</td></tr>
+        <tr><td>Query params (binding em struct)</td><td>2.936</td><td>1.368</td><td>53</td><td>33</td></tr>
+        <tr><td>Corpo JSON (binding em struct)</td><td>1.608</td><td>1.656</td><td>26</td><td>26</td></tr>
+      </tbody></table></div>
+      <p>O que mudou: chave de rota estática como struct (sem concatenar strings), trie indexada por segmento acumulando <code>[]pathParam</code> em vez de clonar mapas, varredura única da query string cacheada por requisição, serialização JSON direta no <code>ResponseWriter</code> para handlers que retornam dados brutos e caminho rápido que dispensa <code>context.WithValue</code> quando a rota não tem middleware. A rota estática cresceu 48 B porque o <code>Context</code> passou a carregar os caches de query e de parâmetros.</p>
+
+      <h3>Transporte TCP em loopback (máquina de desenvolvimento)</h3>
+      <div class="perf-table-wrap"><table class="perf-table"><thead><tr><th>Cenário</th><th>Resultado</th><th>Observação</th></tr></thead><tbody>
+        <tr><td>Rota estática, concorrência 1</td><td>~16 mil req/s · média 63 µs</td><td>Cliente keep-alive, 1 conexão</td></tr>
+        <tr><td>Rota dinâmica, concorrência 1</td><td>~16 mil req/s · média 62 µs</td><td>Parâmetro de path resolvido</td></tr>
+        <tr><td>Rota dinâmica, concorrência 8</td><td>~56–59 mil req/s · média 17 µs</td><td>8 conexões keep-alive</td></tr>
+        <tr><td>Cadeia com 5 middlewares</td><td>~120 µs/op</td><td>Recovery, RequestID, CORS, Compression, Timeout</td></tr>
+      </tbody></table></div>
+      <p class="muted">Ambiente: Windows/AMD64, Intel Core i5-1334U, Go 1.26.11, TCP em loopback. O relógio do SO nesta máquina tem resolução grosseira, então a média é a métrica de latência confiável; o teste opt-in avisa quando os percentis ficam quantizados. Números de transporte não são diretamente comparáveis à bateria Linux da tabela acima.</p>
+
+      <h3>Carga real com o gerador embutido (Fase 7)</h3>
+      <p>O gerador <code>loadtest</code> mantém conexões keep-alive e mede o servidor por TCP, sem o harness in-process. O alvo <code>benchserver</code> usa as mesmas rotas do exemplo, mas sem access log e sem métricas, para isolar o custo do framework + <code>net/http</code>.</p>
+      <div class="perf-table-wrap"><table class="perf-table"><thead><tr><th>Cenário</th><th>Concorrência</th><th>req/s</th><th>p50</th><th>p95</th><th>p99</th><th>Erros</th></tr></thead><tbody>
+        <tr><td><code>GET /</code></td><td>64</td><td>54.021</td><td>0,58 ms</td><td>4,42 ms</td><td>7,21 ms</td><td>0</td></tr>
+        <tr><td><code>GET /items/42?limit=50&amp;q=abc</code></td><td>64</td><td>40.395</td><td>0,81 ms</td><td>5,94 ms</td><td>9,38 ms</td><td>0</td></tr>
+        <tr><td><code>POST /items</code> (JSON)</td><td>32</td><td>35.597</td><td>0,56 ms</td><td>3,13 ms</td><td>5,12 ms</td><td>0</td></tr>
+        <tr><td><code>GET /</code> (saturação)</td><td>256</td><td>46.466</td><td>2,60 ms</td><td>22,24 ms</td><td>36,97 ms</td><td>0</td></tr>
+        <tr><td><code>GET /</code> (saturação)</td><td>512</td><td>47.774</td><td>6,47 ms</td><td>39,34 ms</td><td>64,16 ms</td><td>0</td></tr>
+      </tbody></table></div>
+      <p>O throughput satura em ~47–54 mil req/s nesta máquina; a partir daí a latência cresce com a concorrência, sem erros. Com access log e métricas ativos, o servidor de exemplo entrega ~5 mil req/s nas mesmas condições — o logging por requisição domina o custo. RSS do <code>benchserver</code> após a bateria: ~55 MB (working set).</p>
+      <p class="muted">Ambiente: Windows 11, Intel Core i5-1334U (12 threads), Go 1.26.11, <code>GOMAXPROCS</code> padrão, loopback TCP, aquecimento de 2 s e 10 s de medição. Números de loopback medem o custo do framework, não a capacidade de uma rede real.</p>
     </section>
 
     <section id="status">
@@ -658,27 +1008,36 @@ defer reloader.Stop()</code></pre>
         <tr><td>HTTP routing, groups e mounts</td><td><span class="pill done">Concluído</span></td><td>Índice estático e trie dinâmica.</td></tr>
         <tr><td>Context lazy e DI scopes</td><td><span class="pill done">Concluído</span></td><td>DI por app, ciclo detectado, cleanup.</td></tr>
         <tr><td>Responses e middleware</td><td><span class="pill done">Concluído</span></td><td>Dentro das APIs descritas nesta referência.</td></tr>
-        <tr><td>OpenAPI schemas</td><td><span class="pill partial">Parcial</span></td><td>Sem inferência completa de tipos Go.</td></tr>
+        <tr><td>OpenAPI schemas</td><td><span class="pill done">Concluído</span></td><td>Schemas gerados de structs Go, parâmetros, requestBody, responses e 422.</td></tr>
         <tr><td>Supervisor</td><td><span class="pill partial">Parcial</span></td><td>Sem heartbeat ativo; TLS multiprocesso disponível.</td></tr>
-        <tr><td>WebSocket</td><td><span class="pill partial">Básico</span></td><td>Sem fragmentação/subprotocol/extensões.</td></tr>
-        <tr><td>OpenTelemetry</td><td><span class="pill partial">Scaffold</span></td><td>Tracer/meter no-op; sem exporter.</td></tr>
+        <tr><td>WebSocket</td><td><span class="pill done">Concluído</span></td><td>Fragmentação, subprotocolos, close codes, ping/pong e limites; sem compressão.</td></tr>
+        <tr><td>TestClient e DX</td><td><span class="pill done">Concluído</span></td><td>Clientes WebSocket/SSE reais, uploads múltiplos e CLI com ajuda, JSON identado e rotas em JSON.</td></tr>
+        <tr><td>Observabilidade</td><td><span class="pill done">Concluído</span></td><td>Tracing W3C, spans por requisição, exportador plugável, métricas Prometheus com labels de rota e exportação OTLP de métricas.</td></tr>
+        <tr><td>Performance do hot path</td><td><span class="pill done">Concluído</span></td><td>Benchmarks A/B, perfil e redução de alocações em roteamento, contexto e binding de query.</td></tr>
+        <tr><td>Release e distribuição</td><td><span class="pill done">Concluído</span></td><td>Versionamento SemVer, release por tag com checksums, GitHub Pages e Dependabot.</td></tr>
+        <tr><td>Hardening de produção</td><td><span class="pill done">Concluído</span></td><td>pprof opt-in, carga TCP reproduzível e gate de alocações no CI.</td></tr>
+        <tr><td>OpenTelemetry (SDK/OTLP)</td><td><span class="pill done">Concluído</span></td><td>Modelo de spans compatível e exportador OTLP/HTTP (JSON) com batching, retry e flush no shutdown; traces em <code>/v1/traces</code> e métricas em <code>/v1/metrics</code>.</td></tr>
         <tr><td>Hot reload</td><td><span class="pill done">Concluído</span></td><td>Polling de arquivos .go com reinicialização automática.</td></tr>
         <tr><td>HTTP/2 / h2c</td><td><span class="pill done">Implementado</span></td><td>Via <code>http2.ConfigureServer</code>.</td></tr>
         <tr><td>TLS multiprocesso</td><td><span class="pill done">Implementado</span></td><td>Cada worker termina TLS independentemente.</td></tr>
-        <tr><td>Servidor OAuth2/JWT</td><td><span class="pill missing">Ausente</span></td><td>Validação de token delegada a callback.</td></tr>
+        <tr><td>OAuth2/OIDC</td><td><span class="pill done">Concluído</span></td><td>JWT HS/RS, token endpoint (password/client_credentials/authorization_code/refresh), OIDC Authorization Code com PKCE, ID tokens, userinfo, revogação, introspecção, descoberta, JWKS e stores compartilhados.</td></tr>
+        <tr><td>Consentimento e registro dinâmico</td><td><span class="pill done">Concluído</span></td><td>Página de consentimento embutida com CSRF e memória, RFC 7591 (<code>POST /register</code>) e RFC 7592 (GET/DELETE), com store compartilhado.</td></tr>
+        <tr><td>Estado compartilhado multi-instância</td><td><span class="pill done">Concluído</span></td><td>Pacote <code>sharedstate</code> (Memory/Redis RESP), adaptadores OAuth2/OIDC, clientes/consentimentos compartilhados, rate limit e <code>Registry.Merge</code>.</td></tr>
+        <tr><td>Cache nativo (proposta)</td><td><span class="pill partial">Proposta</span></td><td>Camada de cache de aplicação em 4 fases: memória LRU+TTL, Redis, estratégias (failover/soft/early/stampede), tags e cache HTTP (ETag/If-None-Match). Análise e roadmap em <a href="evolucao-arquitetural-cache.md"><code>docs/evolucao-arquitetural-cache.md</code></a>; nenhuma mudança de comportamento nesta fase.</td></tr>
         <tr><td>Background queue durável</td><td><span class="pill missing">Ausente</span></td><td>Background tasks são in-process.</td></tr>
       </tbody></table>
       <h3>Próximas prioridades</h3>
       <ol>
-        <li>Heartbeat e detecção de worker bloqueado; TLS multiprocesso aprimorado.</li>
-        <li>OpenTelemetry SDK/exporters e schemas OpenAPI gerados de forma explícita.</li>
-        <li>Completar binding declarativo sem penalizar handlers simples.</li>
-        <li>Expandir WebSocket, TestClient e benchmarks de integração.</li>
+        <li>Fase 15 do cache nativo: núcleo <code>cache</code> (memória, Redis, codec JSON, métricas).</li>
+        <li>Backend durável para background tasks e caches compartilhados.</li>
+        <li>Heartbeat e detecção de worker bloqueado (parkeado).</li>
+        <li>Compressão/extensões WebSocket (<code>permessage-deflate</code>) e heartbeat.</li>
+        <li>Sampleamento e limites de cardinalidade no exportador de métricas.</li>
       </ol>
-      <p>Para o status detalhado e a rastreabilidade entre requisito e arquivo, consulte <a href="SDD_GoFastAPI_Production_Server.md">SDD_GoFastAPI_Production_Server.md</a>.</p>
+      <p>Para o status detalhado e a rastreabilidade entre requisito e arquivo, consulte o <a href="https://github.com/Romario-Francisco-Soares/GoFastApi#readme">README</a> e esta referência técnica.</p>
     </section>
 
-    <div class="footer">GoFastAPI · Documentação técnica completa · 17/11/2026 <a class="toplink" href="#top">Voltar ao topo ↑</a></div>
+    <div class="footer">GoFastAPI · Documentação técnica completa · 04/12/2026 <a class="toplink" href="#top">Voltar ao topo ↑</a></div>
   </main>
 </div>
 <script>

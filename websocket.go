@@ -25,10 +25,13 @@ type WebSocketConn struct {
 	writeMu        sync.Mutex
 	closeMu        sync.Mutex
 	closed         bool
+	closeSent      bool
+	subprotocol    string
 	maxMessageSize int64
 }
 
-// WebSocketDisconnect representa um erro de desconexão WebSocket.
+// WebSocketDisconnect representa um erro de desconexão WebSocket. Ele também
+// satisfaz errors.Is(err, io.EOF) para facilitar loops de leitura existentes.
 type WebSocketDisconnect struct {
 	Code   int
 	Reason string
@@ -37,6 +40,9 @@ type WebSocketDisconnect struct {
 func (e *WebSocketDisconnect) Error() string {
 	return fmt.Sprintf("websocket disconnect: code=%d reason=%s", e.Code, e.Reason)
 }
+
+// Unwrap permite tratar a desconexão como fim de stream.
+func (e *WebSocketDisconnect) Unwrap() error { return io.EOF }
 
 // WebSocketHandler é o tipo de handler para rotas WebSocket.
 type WebSocketHandler func(conn *WebSocketConn) error
@@ -53,6 +59,9 @@ type WebSocketOptions struct {
 	// ReadLimit define o tamanho máximo de uma mensagem recebida, em bytes.
 	// Zero usa o padrão de 1 MiB.
 	ReadLimit int64
+	// Subprotocols lista os subprotocolos aceitos pelo servidor, em ordem de
+	// preferência. O primeiro também oferecido pelo cliente é negociado.
+	Subprotocols []string
 }
 
 // SameOriginWebSocketCheck é a política de origem padrão: aceita clientes que
@@ -123,15 +132,22 @@ func UpgradeWebSocketWithOptions(w http.ResponseWriter, r *http.Request, opts We
 
 	// Enviar resposta de upgrade WebSocket
 	acceptKey := computeWebSocketAccept(r.Header.Get("Sec-WebSocket-Key"))
-	response := fmt.Sprintf(
-		"HTTP/1.1 101 Switching Protocols\r\n"+
-			"Upgrade: websocket\r\n"+
-			"Connection: Upgrade\r\n"+
-			"Sec-WebSocket-Accept: %s\r\n\r\n",
-		acceptKey,
-	)
+	subprotocol := selectWebSocketSubprotocol(r.Header.Values("Sec-WebSocket-Protocol"), opts.Subprotocols)
+	var response strings.Builder
+	response.WriteString("HTTP/1.1 101 Switching Protocols\r\n")
+	response.WriteString("Upgrade: websocket\r\n")
+	response.WriteString("Connection: Upgrade\r\n")
+	response.WriteString("Sec-WebSocket-Accept: ")
+	response.WriteString(acceptKey)
+	response.WriteString("\r\n")
+	if subprotocol != "" {
+		response.WriteString("Sec-WebSocket-Protocol: ")
+		response.WriteString(subprotocol)
+		response.WriteString("\r\n")
+	}
+	response.WriteString("\r\n")
 
-	if _, err := buf.WriteString(response); err != nil {
+	if _, err := buf.WriteString(response.String()); err != nil {
 		conn.Close()
 		return nil, fmt.Errorf("failed to write upgrade response: %w", err)
 	}
@@ -147,8 +163,32 @@ func UpgradeWebSocketWithOptions(w http.ResponseWriter, r *http.Request, opts We
 	return &WebSocketConn{
 		conn:           conn,
 		rw:             bufio.NewReadWriter(bufio.NewReader(conn), bufio.NewWriter(conn)),
+		subprotocol:    subprotocol,
 		maxMessageSize: readLimit,
 	}, nil
+}
+
+// selectWebSocketSubprotocol escolhe o primeiro subprotocolo do servidor que
+// também foi oferecido pelo cliente.
+func selectWebSocketSubprotocol(clientHeaders, supported []string) string {
+	if len(supported) == 0 {
+		return ""
+	}
+	offered := make(map[string]bool)
+	for _, header := range clientHeaders {
+		for _, item := range strings.Split(header, ",") {
+			item = strings.TrimSpace(item)
+			if item != "" {
+				offered[item] = true
+			}
+		}
+	}
+	for _, item := range supported {
+		if offered[item] {
+			return item
+		}
+	}
+	return ""
 }
 
 // computeWebSocketAccept calcula a chave de aceitação WebSocket.
@@ -214,6 +254,9 @@ func (c *WebSocketConn) WriteBinary(data []byte) error {
 	return c.WriteMessage(2, data) // 2 = binary frame
 }
 
+// Subprotocol retorna o subprotocolo negociado, ou "" quando nenhum.
+func (c *WebSocketConn) Subprotocol() string { return c.subprotocol }
+
 // Close fecha a conexão WebSocket.
 func (c *WebSocketConn) Close() error {
 	c.closeMu.Lock()
@@ -223,8 +266,29 @@ func (c *WebSocketConn) Close() error {
 	}
 	c.closed = true
 	c.closeMu.Unlock()
-	_ = c.writeFrame(8, []byte{0x03, 0xe8}) // 1000: normal closure
+	_ = c.sendClose(1000, "")
 	return c.conn.Close()
+}
+
+func (c *WebSocketConn) sendClose(code int, reason string) error {
+	if code == 0 {
+		code = 1000
+	}
+	payload := make([]byte, 2+len(reason))
+	binary.BigEndian.PutUint16(payload[:2], uint16(code))
+	copy(payload[2:], reason)
+	return c.sendClosePayload(payload)
+}
+
+func (c *WebSocketConn) sendClosePayload(payload []byte) error {
+	c.closeMu.Lock()
+	if c.closeSent {
+		c.closeMu.Unlock()
+		return nil
+	}
+	c.closeSent = true
+	c.closeMu.Unlock()
+	return c.writeFrame(8, payload)
 }
 
 // SetReadLimit configura o tamanho máximo aceito para uma mensagem.
@@ -249,64 +313,27 @@ func (c *WebSocketConn) SetWriteDeadline(t time.Time) error {
 	return c.conn.SetWriteDeadline(t)
 }
 
-// readFrame lê um frame WebSocket.
+// readFrame lê uma mensagem completa, remontando frames de continuação e
+// respondendo a ping/pong e close.
 func (c *WebSocketConn) readFrame() (int, []byte, error) {
 	c.readMu.Lock()
 	defer c.readMu.Unlock()
 
+	var (
+		messageType int
+		message     []byte
+		fragmented  bool
+	)
 	for {
-		var header [2]byte
-		if _, err := io.ReadFull(c.rw, header[:]); err != nil {
+		fin, opcode, data, err := c.readRawFrame()
+		if err != nil {
 			return 0, nil, err
-		}
-		fin := header[0]&0x80 != 0
-		opcode := int(header[0] & 0x0f)
-		masked := header[1]&0x80 != 0
-		length := uint64(header[1] & 0x7f)
-		if !fin {
-			return 0, nil, errors.New("fragmented WebSocket frames are not supported")
-		}
-		if !masked {
-			return 0, nil, errors.New("client WebSocket frame must be masked")
-		}
-		if length == 126 {
-			var ext [2]byte
-			if _, err := io.ReadFull(c.rw, ext[:]); err != nil {
-				return 0, nil, err
-			}
-			length = uint64(binary.BigEndian.Uint16(ext[:]))
-		} else if length == 127 {
-			var ext [8]byte
-			if _, err := io.ReadFull(c.rw, ext[:]); err != nil {
-				return 0, nil, err
-			}
-			if ext[0]&0x80 != 0 {
-				return 0, nil, errors.New("invalid WebSocket payload length")
-			}
-			length = binary.BigEndian.Uint64(ext[:])
-		}
-		if c.maxMessageSize > 0 && length > uint64(c.maxMessageSize) {
-			return 0, nil, errors.New("WebSocket message exceeds configured limit")
-		}
-		if opcode >= 8 && (!fin || length > 125) {
-			return 0, nil, errors.New("invalid WebSocket control frame")
-		}
-		var mask [4]byte
-		if _, err := io.ReadFull(c.rw, mask[:]); err != nil {
-			return 0, nil, err
-		}
-		data := make([]byte, int(length))
-		if length > 0 {
-			if _, err := io.ReadFull(c.rw, data); err != nil {
-				return 0, nil, err
-			}
-			for i := range data {
-				data[i] ^= mask[i%4]
-			}
 		}
 		switch opcode {
 		case 8:
-			return 8, data, io.EOF
+			disconnect := parseWebSocketClose(data)
+			_ = c.sendClosePayload(data)
+			return 8, data, disconnect
 		case 9:
 			if err := c.writeFrame(10, data); err != nil {
 				return 0, nil, err
@@ -314,12 +341,103 @@ func (c *WebSocketConn) readFrame() (int, []byte, error) {
 			continue
 		case 10:
 			continue
+		case 0:
+			if !fragmented {
+				return 0, nil, errors.New("unexpected WebSocket continuation frame")
+			}
+			message = append(message, data...)
+			if c.maxMessageSize > 0 && int64(len(message)) > c.maxMessageSize {
+				return 0, nil, errors.New("WebSocket message exceeds configured limit")
+			}
+			if fin {
+				return messageType, message, nil
+			}
 		case 1, 2:
-			return opcode, data, nil
+			if fragmented {
+				return 0, nil, errors.New("new WebSocket data frame during fragmented message")
+			}
+			if fin {
+				return opcode, data, nil
+			}
+			fragmented = true
+			messageType = opcode
+			message = append(message[:0], data...)
+			if c.maxMessageSize > 0 && int64(len(message)) > c.maxMessageSize {
+				return 0, nil, errors.New("WebSocket message exceeds configured limit")
+			}
 		default:
 			return 0, nil, fmt.Errorf("unsupported WebSocket opcode %d", opcode)
 		}
 	}
+}
+
+// readRawFrame lê um frame individual, valida o protocolo e desmascara o payload.
+func (c *WebSocketConn) readRawFrame() (fin bool, opcode int, data []byte, err error) {
+	var header [2]byte
+	if _, err := io.ReadFull(c.rw, header[:]); err != nil {
+		return false, 0, nil, err
+	}
+	fin = header[0]&0x80 != 0
+	opcode = int(header[0] & 0x0f)
+	masked := header[1]&0x80 != 0
+	length := uint64(header[1] & 0x7f)
+	if !masked {
+		return false, 0, nil, errors.New("client WebSocket frame must be masked")
+	}
+	if length == 126 {
+		var ext [2]byte
+		if _, err := io.ReadFull(c.rw, ext[:]); err != nil {
+			return false, 0, nil, err
+		}
+		length = uint64(binary.BigEndian.Uint16(ext[:]))
+	} else if length == 127 {
+		var ext [8]byte
+		if _, err := io.ReadFull(c.rw, ext[:]); err != nil {
+			return false, 0, nil, err
+		}
+		if ext[0]&0x80 != 0 {
+			return false, 0, nil, errors.New("invalid WebSocket payload length")
+		}
+		length = binary.BigEndian.Uint64(ext[:])
+	}
+	if c.maxMessageSize > 0 && length > uint64(c.maxMessageSize) {
+		return false, 0, nil, errors.New("WebSocket message exceeds configured limit")
+	}
+	if opcode >= 8 {
+		if !fin || length > 125 {
+			return false, 0, nil, errors.New("invalid WebSocket control frame")
+		}
+		if opcode != 8 && opcode != 9 && opcode != 10 {
+			return false, 0, nil, fmt.Errorf("unsupported WebSocket opcode %d", opcode)
+		}
+	}
+	if opcode == 8 && length == 1 {
+		return false, 0, nil, errors.New("invalid WebSocket close frame")
+	}
+	var mask [4]byte
+	if _, err := io.ReadFull(c.rw, mask[:]); err != nil {
+		return false, 0, nil, err
+	}
+	data = make([]byte, int(length))
+	if length > 0 {
+		if _, err := io.ReadFull(c.rw, data); err != nil {
+			return false, 0, nil, err
+		}
+		for i := range data {
+			data[i] ^= mask[i%4]
+		}
+	}
+	return fin, opcode, data, nil
+}
+
+// parseWebSocketClose converte o payload de um frame close em erro tipado.
+func parseWebSocketClose(data []byte) *WebSocketDisconnect {
+	disconnect := &WebSocketDisconnect{Code: 1005}
+	if len(data) >= 2 {
+		disconnect.Code = int(binary.BigEndian.Uint16(data[:2]))
+		disconnect.Reason = string(data[2:])
+	}
+	return disconnect
 }
 
 func (c *WebSocketConn) writeFrame(opcode int, data []byte) error {

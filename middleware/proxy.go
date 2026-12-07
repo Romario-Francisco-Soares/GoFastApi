@@ -89,8 +89,14 @@ func Proxy(config ProxyConfig) func(http.Handler) http.Handler {
 			}
 			ip := net.ParseIP(clientIP)
 
-			// Se proxy headers estão habilitados e o IP é confiável, processar headers
-			if config.ProxyHeaders && ip != nil && tn.isTrusted(ip) {
+			// Se proxy headers estão habilitados e o IP é confiável, processar headers.
+			// Caso contrário, remover headers de forwarding para que código
+			// posterior não confie em valores enviados diretamente pelo cliente.
+			trustedProxy := config.ProxyHeaders && ip != nil && tn.isTrusted(ip)
+			if config.ProxyHeaders && !trustedProxy {
+				stripForwardingHeaders(r.Header)
+			}
+			if trustedProxy {
 				// Processar Forwarded header (RFC 7239)
 				if trustForwarded {
 					forwarded := r.Header.Get("Forwarded")
@@ -103,11 +109,9 @@ func Proxy(config ProxyConfig) func(http.Handler) http.Handler {
 							r.Host = host
 						}
 						if forParam := extractForwardedParam(forwarded, "for"); forParam != "" {
-							// Remover porta se presente
-							if idx := strings.LastIndex(forParam, ":"); idx > 0 {
-								forParam = forParam[:idx]
+							if client := cleanForwardedIP(forParam); client != "" {
+								r.RemoteAddr = net.JoinHostPort(client, "0")
 							}
-							r.RemoteAddr = forParam + ":0"
 						}
 					}
 				}
@@ -121,14 +125,10 @@ func Proxy(config ProxyConfig) func(http.Handler) http.Handler {
 						r.Host = host
 					}
 					if forHeader := r.Header.Get("X-Forwarded-For"); forHeader != "" {
-						// X-Forwarded-For pode conter múltiplos IPs separados por vírgula
-						ips := strings.Split(forHeader, ",")
-						if len(ips) > 0 {
-							clientIP := strings.TrimSpace(ips[0])
-							if idx := strings.LastIndex(clientIP, ":"); idx > 0 {
-								clientIP = clientIP[:idx]
-							}
-							r.RemoteAddr = clientIP + ":0"
+						// X-Forwarded-For pode conter múltiplos IPs separados por vírgula.
+						// O primeiro IP válido é o cliente original.
+						if client := firstForwardedIP(forHeader); client != "" {
+							r.RemoteAddr = net.JoinHostPort(client, "0")
 						}
 					}
 				}
@@ -160,6 +160,47 @@ func extractForwardedParam(forwarded, param string) string {
 		}
 	}
 	return ""
+}
+
+// stripForwardingHeaders remove cabeçalhos de proxy enviados por clientes não
+// confiáveis, evitando que camadas posteriores os interpretem como legítimos.
+func stripForwardingHeaders(header http.Header) {
+	for _, name := range []string{
+		"Forwarded",
+		"X-Forwarded-For",
+		"X-Forwarded-Proto",
+		"X-Forwarded-Host",
+		"X-Forwarded-Port",
+	} {
+		header.Del(name)
+	}
+}
+
+// firstForwardedIP retorna o primeiro IP válido de uma lista X-Forwarded-For.
+func firstForwardedIP(value string) string {
+	for _, part := range strings.Split(value, ",") {
+		if ip := cleanForwardedIP(part); ip != "" {
+			return ip
+		}
+	}
+	return ""
+}
+
+// cleanForwardedIP normaliza um IP de Forwarded/X-Forwarded-For, removendo
+// aspas, porta e colchetes de IPv6. Valores inválidos retornam "".
+func cleanForwardedIP(value string) string {
+	value = strings.TrimSpace(strings.Trim(value, `"`))
+	if value == "" || strings.EqualFold(value, "unknown") || value == "_hidden" {
+		return ""
+	}
+	if host, _, err := net.SplitHostPort(value); err == nil {
+		value = host
+	}
+	value = strings.Trim(value, "[]")
+	if net.ParseIP(value) == nil {
+		return ""
+	}
+	return value
 }
 
 // TrustedHost middleware valida o Host header contra uma lista de hosts permitidos.

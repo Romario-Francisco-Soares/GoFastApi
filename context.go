@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"reflect"
 	"strings"
 	"sync"
@@ -20,13 +21,15 @@ type Context struct {
 	ctx             context.Context
 	req             *http.Request
 	w               http.ResponseWriter
-	params          map[string]string // nil até primeiro uso (SetParam/Param)
-	session         *Session          // nil até primeiro uso (Session())
-	state           *State            // nil até primeiro uso (DI request-scope / State)
+	queryPairs      []queryPair // nil até o primeiro acesso à query string
+	params          []pathParam // nil até primeiro uso (SetParam/Param)
+	session         *Session    // nil até primeiro uso (Session())
+	state           *State      // nil até primeiro uso (DI request-scope / State)
 	backgroundTasks *BackgroundTasks
 	di              *DIContainer
 	cleanupMu       sync.Mutex
 	cleanups        []func() error
+	formCleanup     bool
 	diCacheMu       sync.Mutex
 	diCache         map[reflect.Type]any
 }
@@ -38,13 +41,6 @@ func NewContext(ctx context.Context, req *http.Request, w http.ResponseWriter) *
 		ctx: ctx,
 		req: req,
 		w:   w,
-	}
-}
-
-// ensureParams inicializa params lazily.
-func (c *Context) ensureParams() {
-	if c.params == nil {
-		c.params = make(map[string]string)
 	}
 }
 
@@ -82,29 +78,118 @@ func (c *Context) Context() context.Context {
 	return c.ctx
 }
 
-// Param retorna um parâmetro de caminho.
-// Leitura de mapa nil é segura em Go (retorna zero value).
+// TraceID retorna o trace ID W3C da requisição ativa. Retorna string vazia
+// quando o tracing está desabilitado.
+func (c *Context) TraceID() string {
+	if c == nil || c.ctx == nil {
+		return ""
+	}
+	return TraceIDFromContext(c.ctx)
+}
+
+// Param retorna um parâmetro de caminho. A busca é feita de trás para frente
+// para preservar a semântica de sobrescrita de SetParam.
 func (c *Context) Param(key string) string {
-	if v, ok := c.params[key]; ok {
-		return v
+	for i := len(c.params) - 1; i >= 0; i-- {
+		if c.params[i].name == key {
+			return c.params[i].value
+		}
 	}
 	return ""
 }
 
-// SetParam define um parâmetro de caminho (inicializa params sob demanda).
+// SetParam define um parâmetro de caminho, sobrescrevendo o valor existente.
 func (c *Context) SetParam(key, value string) {
-	c.ensureParams()
-	c.params[key] = value
+	for i := len(c.params) - 1; i >= 0; i-- {
+		if c.params[i].name == key {
+			c.params[i].value = value
+			return
+		}
+	}
+	c.params = append(c.params, pathParam{name: key, value: value})
+}
+
+// queryPair é um par chave/valor já decodificado da query string.
+type queryPair struct {
+	key   string
+	value string
+}
+
+// parseQueryPairs decodifica a query string uma única vez, sem construir o
+// mapa de url.Values. Pares com escape inválido ou ';' são ignorados, como no
+// net/url moderno. O slice vazio não-nil funciona como sentinela de "já
+// parseado" sem custo de alocação.
+func (c *Context) parseQueryPairs() []queryPair {
+	if c.queryPairs != nil {
+		return c.queryPairs
+	}
+	c.queryPairs = make([]queryPair, 0)
+	if c.req == nil || c.req.URL == nil {
+		return c.queryPairs
+	}
+	raw := c.req.URL.RawQuery
+	if raw == "" {
+		return c.queryPairs
+	}
+
+	for raw != "" {
+		var pair string
+		if index := strings.IndexByte(raw, '&'); index >= 0 {
+			pair, raw = raw[:index], raw[index+1:]
+		} else {
+			pair, raw = raw, ""
+		}
+		if pair == "" || strings.IndexByte(pair, ';') >= 0 {
+			continue
+		}
+		keyPart, valuePart := pair, ""
+		if index := strings.IndexByte(pair, '='); index >= 0 {
+			keyPart, valuePart = pair[:index], pair[index+1:]
+		}
+		key, err := url.QueryUnescape(keyPart)
+		if err != nil {
+			continue
+		}
+		value, err := url.QueryUnescape(valuePart)
+		if err != nil {
+			continue
+		}
+		c.queryPairs = append(c.queryPairs, queryPair{key: key, value: value})
+	}
+	return c.queryPairs
+}
+
+// queryParamValue retorna o primeiro valor de um campo sem alocar slices.
+func (c *Context) queryParamValue(name string) (string, bool) {
+	for _, pair := range c.parseQueryPairs() {
+		if pair.key == name {
+			return pair.value, true
+		}
+	}
+	return "", false
+}
+
+// queryParamValues retorna todos os valores de um campo da query string.
+func (c *Context) queryParamValues(name string) ([]string, bool) {
+	var values []string
+	for _, pair := range c.parseQueryPairs() {
+		if pair.key == name {
+			values = append(values, pair.value)
+		}
+	}
+	return values, len(values) > 0
 }
 
 // Query retorna um parâmetro de query string.
 func (c *Context) Query(key string) string {
-	return c.req.URL.Query().Get(key)
+	value, _ := c.queryParamValue(key)
+	return value
 }
 
 // QueryArray retorna múltiplos valores de um parâmetro de query.
 func (c *Context) QueryArray(key string) []string {
-	return c.req.URL.Query()[key]
+	values, _ := c.queryParamValues(key)
+	return values
 }
 
 // Header retorna um cabeçalho HTTP.
@@ -235,28 +320,100 @@ func (c *Context) StringBody() (string, error) {
 	return string(b), nil
 }
 
+// defaultMultipartMemory limita a parte do upload mantida em memória; o
+// restante vai para arquivos temporários removidos ao final da requisição.
+const defaultMultipartMemory = 32 << 20
+
+// ensureFormParsed lê o corpo de formulário uma única vez e registra a limpeza
+// dos arquivos temporários do multipart.
+func (c *Context) ensureFormParsed() error {
+	contentType := strings.ToLower(c.req.Header.Get("Content-Type"))
+	if strings.HasPrefix(contentType, MediaTypeMultipart) {
+		if c.req.MultipartForm == nil {
+			if err := c.req.ParseMultipartForm(defaultMultipartMemory); err != nil {
+				return err
+			}
+		}
+	} else if c.req.Form == nil {
+		if err := c.req.ParseForm(); err != nil {
+			return err
+		}
+	}
+	if c.req.MultipartForm != nil && !c.formCleanup {
+		c.formCleanup = true
+		form := c.req.MultipartForm
+		c.addCleanup(form.RemoveAll)
+	}
+	return nil
+}
+
+// uploadFiles abre todos os arquivos multipart enviados com o nome informado.
+// Cada arquivo é fechado automaticamente ao final da requisição.
+func (c *Context) uploadFiles(name string) ([]*UploadFile, error) {
+	if c.req.MultipartForm == nil {
+		return nil, nil
+	}
+	headers := c.req.MultipartForm.File[name]
+	if len(headers) == 0 {
+		return nil, nil
+	}
+	files := make([]*UploadFile, 0, len(headers))
+	for _, header := range headers {
+		file, err := header.Open()
+		if err != nil {
+			for _, opened := range files {
+				_ = opened.Close()
+			}
+			return nil, err
+		}
+		upload := &UploadFile{
+			File:        file,
+			Filename:    header.Filename,
+			Size:        header.Size,
+			Header:      http.Header(header.Header),
+			ContentType: header.Header.Get("Content-Type"),
+			closer:      &uploadFileCloser{},
+		}
+		c.addCleanup(upload.Close)
+		files = append(files, upload)
+	}
+	return files, nil
+}
+
 // FormFile retorna um arquivo enviado via multipart/form-data.
 func (c *Context) FormFile(key string) (*UploadFile, error) {
+	if err := c.ensureFormParsed(); err != nil {
+		return nil, err
+	}
 	file, header, err := c.req.FormFile(key)
 	if err != nil {
 		return nil, err
 	}
-	return &UploadFile{
+	upload := &UploadFile{
 		File:        file,
 		Filename:    header.Filename,
 		Size:        header.Size,
 		Header:      http.Header(header.Header),
 		ContentType: header.Header.Get("Content-Type"),
-	}, nil
+		closer:      &uploadFileCloser{},
+	}
+	c.addCleanup(upload.Close)
+	return upload, nil
 }
 
 // FormValue retorna um valor de formulário.
 func (c *Context) FormValue(key string) string {
+	if err := c.ensureFormParsed(); err != nil {
+		return ""
+	}
 	return c.req.FormValue(key)
 }
 
 // FormValues retorna múltiplos valores de um campo de formulário.
 func (c *Context) FormValues(key string) []string {
+	if err := c.ensureFormParsed(); err != nil {
+		return nil
+	}
 	return c.req.Form[key]
 }
 
@@ -317,10 +474,26 @@ type UploadFile struct {
 	Size        int64
 	Header      http.Header
 	ContentType string
+	closer      *uploadFileCloser
+}
+
+// uploadFileCloser garante que o arquivo subjacente seja fechado uma única vez,
+// mesmo quando UploadFile é copiado por valor em slices.
+type uploadFileCloser struct {
+	once sync.Once
+	err  error
 }
 
 // Close fecha o arquivo.
 func (f *UploadFile) Close() error {
+	if f.closer != nil {
+		f.closer.once.Do(func() {
+			if f.File != nil {
+				f.closer.err = f.File.Close()
+			}
+		})
+		return f.closer.err
+	}
 	if f.File != nil {
 		return f.File.Close()
 	}
@@ -337,13 +510,14 @@ func (f *UploadFile) Read(p []byte) (int, error) {
 
 // Session gerencia sessão de usuário via cookie.
 type Session struct {
-	mu    sync.RWMutex
-	req   *http.Request
-	w     http.ResponseWriter
-	data  map[string]any
-	dirty bool
-	cfg   SessionConfig
-	key   []byte
+	mu       sync.RWMutex
+	req      *http.Request
+	w        http.ResponseWriter
+	data     map[string]any
+	dirty    bool
+	issuedAt int64 // unix milliseconds; 0 = ainda não persistida
+	cfg      SessionConfig
+	key      []byte
 }
 
 // NewSession cria uma nova sessão.

@@ -1,0 +1,192 @@
+# Changelog
+
+Todas as mudanças relevantes deste projeto são documentadas neste arquivo.
+
+O formato segue [Keep a Changelog](https://keepachangelog.com/pt-BR/1.1.0/) e o
+versionamento segue [Semantic Versioning](https://semver.org/lang/pt-BR/).
+Enquanto o projeto estiver em `0.y.z`, a API pública pode mudar em releases
+menores; mudanças incompatíveis serão sempre destacadas aqui.
+
+## [Unreleased]
+
+## [0.2.0] - 2026-12-07
+
+### Adicionado
+
+- Fonte única de versão em `gofast.FrameworkVersion`, usada pelo App (OpenAPI e
+  `service.version` no tracing) e pelo comando `version` da CLI, com suporte a
+  sobrescrita via `-ldflags`.
+- Benchmarks in-process e de transporte TCP em loopback, teste de latência com
+  percentis opt-in (`GOFAST_BENCH_LATENCY=1`) e microbenchmarks do fast path de
+  query string.
+- Teste de paridade semântica entre o fast path de query e `net/url`
+  (valores repetidos, `+`, `%XX`, `;` e escapes inválidos).
+- Automação de release por tag (`v*`), deploy da documentação no GitHub Pages,
+  Dependabot, `CHANGELOG.md`, `SECURITY.md`, `CONTRIBUTING.md`, código de
+  conduta e templates de issue/PR.
+- Seção de versionamento e releases em `docs/index.html`.
+- `WithPprof(path)` habilita endpoints `net/http/pprof` opt-in (desabilitados por
+  padrão, fora do OpenAPI) para profiling em incidentes.
+- `loadtest/`: gerador de carga HTTP sem dependências, com throughput,
+  percentis, status e erros em texto ou JSON, além do alvo reproduzível
+  `loadtest/benchserver`.
+- Gate de regressão de alocação no CI (`internal/benchcheck` +
+  `testdata/benchmarks/baseline.json`): `allocs/op` estrito e `B/op` com
+  tolerância de 10%, ignorando `ns/op`.
+- Testes de limites de body, concorrência e conexões em `middleware/limits_test.go`.
+- Seção de produção e resultados de carga em `docs/index.html`.
+- Binding declarativo de formulários com tags `form:"name"` e `file:"name"`,
+  incluindo `UploadFile`, `*UploadFile`, `[]UploadFile` e `[]*UploadFile`,
+  fechamento automático de arquivos, limpeza de temporários multipart e
+  `requestBody` OpenAPI para `application/x-www-form-urlencoded` e
+  `multipart/form-data` com `format: binary`.
+- JWT sem dependências externas: HS256/384/512 e RS256/384/512, validação de
+  assinatura, `exp`, `nbf`, `iss` e `aud`, scopes e claims extras; helpers
+  `SignJWT`/`ParseJWT`, middleware `JWTAuth`, `OAuth2PasswordBearer`, schemes
+  OpenAPI OAuth2/JWT e carregamento de chaves RSA em PEM.
+- WebSocket com remontagem de mensagens fragmentadas, negociação de
+  subprotocolos (`WebSocketOptions.Subprotocols` e `conn.Subprotocol()`), close
+  tipado com código/motivo via `*WebSocketDisconnect` e resposta automática a
+  frames close/ping.
+- TestClient com client WebSocket (`client.WebSocket`, frames mascarados,
+  mensagens text/binary/JSON, subprotocolos, close codes e remontagem de
+  fragmentos) e leitor SSE (`client.SSE`, `SSEReader.Next` retornando `*Event`
+  ou `io.EOF`).
+- `TestClient.PostMultipartFiles` para múltiplos arquivos por campo multipart e
+  `TestFile.ContentType` para controlar o `Content-Type` de cada parte.
+- Endpoint de token OAuth2 (`OAuth2TokenEndpoint`) com grants `password`,
+  `client_credentials` e `refresh_token`, autenticação de cliente via Basic ou
+  formulário, validação de scopes, access tokens JWT e refresh tokens opacos
+  com rotação. Inclui `OAuth2TokenResponse`, `OAuth2RefreshTokenStore` e
+  `MemoryRefreshTokenStore`.
+- OIDC/JWKS: `JSONWebKey`/`JSONWebKeySet` e conversão de chaves RSA
+  (`RSAJSONWebKey`), `JWKSHandler`, `JWKSProvider` com cache e `KeyFunc` para
+  `JWTConfig`, além de `OIDCDiscovery`/`OIDCDiscoveryEndpoint`,
+  `OIDCDiscoveryURL` e `FetchOIDCDiscovery`.
+- Fluxo OpenID Connect Authorization Code completo em `OIDCProvider`:
+  authorization endpoint com consentimento, PKCE (`S256`/`plain`), ID tokens,
+  userinfo, revogação (RFC 7009), introspecção (RFC 7662), descoberta e JWKS.
+  Inclui `OIDCClient`/`MemoryOIDCClientStore`,
+  `OIDCAuthorizationCode`/`MemoryOIDCAuthorizationCodeStore`, `PKCEChallenge`,
+  `VerifyPKCE` e `VerifyIDToken`.
+- Grant `authorization_code` no `OAuth2TokenEndpoint`, com autenticação de
+  cliente, validação de `redirect_uri`/PKCE e emissão opcional de ID tokens via
+  `OAuth2TokenConfig.IDToken`.
+- Exportador OpenTelemetry OTLP/HTTP (JSON) sem dependências externas:
+  `NewOTLPExporter`/`OTLPExporterConfig` com batching, retry, fila limitada,
+  headers, flush no shutdown e estatísticas (`Stats`, `Flush`). A opção
+  `WithOTLPExporter` habilita tracing e registra o flush no ciclo de vida da
+  aplicação; compatível com Collector, Jaeger (OTLP) e Tempo.
+- Estado compartilhado multi-instância em `sharedstate`: interface `Store`
+  (`Get`, `Set`, `Delete`, `Take`, `Increment`), `MemoryStore` e `RedisStore`
+  com cliente RESP mínimo da biblioteca padrão (TLS, AUTH, SELECT, pool e
+  prefixo de chaves).
+- Adaptadores `SharedRefreshTokenStore` e `SharedOIDCAuthorizationCodeStore`
+  sobre `sharedstate.Store`, com interfaces context-aware
+  (`OAuth2RefreshTokenContextStore`/`OIDCAuthorizationCodeContextStore`).
+  OAuth2/OIDC detectam os adaptadores automaticamente e devolvem `500` em falha
+  de backend; códigos continuam de uso único via `Take` atômico.
+- `RateLimitWithStore`/`RateLimitWithStoreConfig`: rate limit de janela fixa com
+  contador compartilhado, headers `X-RateLimit-*`, `Retry-After` e modos
+  fail-open (padrão) ou fail-closed.
+- `observability.Registry.Merge` e `observability.MergeRegistries` para agregar
+  contadores, gauges e histogramas de múltiplos workers/réplicas, com validação
+  de tipo e compatibilidade de buckets.
+- Exportação OTLP de métricas: `observability.Registry.Snapshot()` e
+  `WithOTLPMetrics(exporter)` publicam contadores, gauges e histogramas
+  cumulativos em `/v1/metrics` (OTLP/HTTP JSON), reutilizando o batching, retry
+  e flush no shutdown do `OTLPExporter`; `Stats()` inclui
+  `MetricsExported`/`MetricsFailed`.
+- Limites por rota/grupo: `RateLimitRoute` e `SharedRateLimitConfig.Scope`
+  isolam o orçamento por destino, e `ConcurrencyLimit`/`MaxConnections` ficam
+  disponíveis no pacote raiz para aplicação em rotas, grupos ou globalmente.
+- `loadtest` com upload multipart (`-upload`, `-upload-field`,
+  `-upload-filename`, `-upload-type`) e `benchserver` com TLS, HTTP/2, workers e
+  endpoint `POST /upload`.
+- Consentimento OIDC embutido: `OIDCProviderConfig.RequireConsent` renderiza uma
+  página de consentimento no próprio `AuthorizationHandler`, com CSRF
+  double-submit, `prompt=consent`/`prompt=none` e memória via `OIDCConsentStore`
+  (`MemoryOIDCConsentStore` e `SharedOIDCConsentStore`).
+- Registro dinâmico de clientes (RFC 7591) em `POST /register`, com
+  `OIDCRegistrationConfig` (initial access token, clientes públicos, redirect
+  URIs, scopes e TTL do segredo) e gerenciamento RFC 7592
+  (`GET`/`DELETE /register/{client_id}`) protegido por
+  `registration_access_token`. `registration_endpoint` é publicado na descoberta.
+- `SharedOIDCClientStore` sobre `sharedstate.Store` para registro e autenticação
+  de clientes entre instâncias.
+- `JWTConfig.KeyID` inclui o `kid` no header dos tokens assinados e
+  `JWTConfig.KeyFunc` resolve chaves RS* pelo `kid` durante a validação.
+- CLI: comandos `help`/`--help`/`-h`, `openapi --indent`/`--pretty` e
+  `routes --json`/`--out` para inspeção de rotas em texto ou JSON.
+
+### Documentação
+
+- `docs/evolucao-arquitetural-cache.md`: proposta de evolução (somente
+  documentação, sem mudança de comportamento) para uma camada de cache nativa,
+  com análise da arquitetura atual, inventário completo do Cashews
+  (`master` @ `5790733`), matriz de paridade, interfaces propostas, roadmap em
+  4 fases e backlog técnico. Referenciada no `README.md` e em
+  `docs/index.html`.
+
+### Alterado
+
+- Hot path de roteamento: chave de rota estática como struct (sem concatenar
+  strings), trie indexada por segmento acumulando `[]pathParam` em vez de clonar
+  mapas e caminho rápido que dispensa `context.WithValue` quando a rota não tem
+  middleware.
+- `Context` parseia a query string uma única vez por requisição e resolve
+  parâmetros de path em slice, reduzindo alocações.
+- Handlers que retornam dados brutos serializam JSON direto no
+  `ResponseWriter`, sem alocar `BaseResponse`/`JSONResponse`.
+- O comando `version` da CLI passa a reportar `gofast.FrameworkVersion` em vez de um
+  valor fixo.
+- `Context.FormValue`, `FormValues` e `FormFile` passam a parsear o formulário de
+  forma lazy e a registrar a limpeza de arquivos temporários multipart.
+- `WebSocketConn.ReadMessage` agora retorna `*WebSocketDisconnect` em frames
+  close (com `Unwrap() io.EOF` para compatibilidade) em vez de `io.EOF` puro.
+- `ParseJWT` resolve chaves RS* via `JWTConfig.KeyFunc` quando
+  `PublicKey`/`PrivateKey` não são informados.
+- `PostMultipart` passa a delegar para `PostMultipartFiles`, mantendo o
+  comportamento anterior e aceitando múltiplos arquivos por campo.
+- Ajuda da CLI corrigida (o comando `dev` inicia com hot reload) e saída de
+  `openapi`/`routes` padronizada para arquivo ou stdout.
+
+### Corrigido
+
+- Texto com encoding corrompido em `middleware/cors_test.go`.
+
+### Segurança
+
+- `govulncheck` permanece no CI, junto com race detector, `go vet` e checagem
+  de formatação.
+
+## [0.1.0] - 2026-11-19
+
+Primeira release pública.
+
+### Adicionado
+
+- Roteamento com índice estático O(1) e trie dinâmica O(M) por segmento,
+  grupos, mounts, rotas WebSocket e parâmetro catch-all.
+- `Context` com binding declarativo (path, query, header, cookie e corpo JSON),
+  validação, defaults e respostas padronizadas.
+- Injeção de dependência por instância com escopos Singleton, Request e
+  Transient, detecção de ciclo e cleanup.
+- Middleware de produção: Recovery, RequestID, CORS, Compression, Timeout,
+  RateLimit, SecurityHeaders e Proxy.
+- OpenAPI 3.1 gerado a partir de structs e metadados, com `/docs`, `/redoc` e
+  `/openapi.json`.
+- Servidor de produção inspirado em Uvicorn: workers multiprocesso, TLS/mTLS,
+  HTTP/2 e h2c, timeouts, limites, graceful shutdown e supervisor.
+- Sessões assinadas, CSRF, rate limiting e utilitários de segurança.
+- WebSocket, SSE/streaming, background tasks e health checks (live/ready).
+- Observabilidade opt-in com métricas Prometheus e tracing W3C
+  (`traceparent`), spans por requisição e exportador plugável.
+- Pacotes `config` (defaults → arquivo → env → CLI) e `hotreload` (polling de
+  arquivos `.go`).
+- `NewTestClient` com cookies, formulários, multipart e requisições cruas.
+- Suíte de testes, fuzz targets e documentação técnica em `docs/index.html`.
+
+[Unreleased]: https://github.com/Romario-Francisco-Soares/GoFastApi/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Romario-Francisco-Soares/GoFastApi/releases/tag/v0.2.0
+[0.1.0]: https://github.com/Romario-Francisco-Soares/GoFastApi/releases/tag/v0.1.0

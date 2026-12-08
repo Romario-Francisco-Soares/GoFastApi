@@ -9,6 +9,17 @@ menores; mudanças incompatíveis serão sempre destacadas aqui.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-08
+
+### Corrigido
+
+- `SECURITY.md` alinhado às séries suportadas (`0.2.x` atual e `0.1.x`
+  anterior), removendo a referência desatualizada apenas a `0.1.x`.
+- Removido o workflow `Docs`, incompatível com o GitHub Pages configurado para
+  deploy nativo a partir de `main` (`/docs`); o site continua sendo publicado
+  pelo Pages a cada push em `main`.
+- `README.md` e `docs/index.html` atualizados para `v0.2.1`.
+
 ## [0.2.0] - 2026-12-07
 
 ### Adicionado
@@ -178,6 +189,7 @@ Primeira release pública.
 - `NewTestClient` com cookies, formulários, multipart e requisições cruas.
 - Suíte de testes, fuzz targets e documentação técnica em `docs/index.html`.
 
-[Unreleased]: https://github.com/Romario-Francisco-Soares/GoFastApi/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Romario-Francisco-Soares/GoFastApi/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/Romario-Francisco-Soares/GoFastApi/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Romario-Francisco-Soares/GoFastApi/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Romario-Francisco-Soares/GoFastApi/releases/tag/v0.1.0

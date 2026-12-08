@@ -4,11 +4,12 @@
 
 | Versão | Suporte |
 |--------|---------|
-| `0.1.x` | Recebe correções de segurança |
+| `0.2.x` | Recebe correções de segurança (série atual) |
+| `0.1.x` | Recebe correções de segurança (série anterior) |
 | `< 0.1` | Não suportada |
 
-Enquanto o projeto estiver em `0.y.z`, apenas a série mais recente recebe
-correções. Atualize para a última release antes de reportar um problema.
+As séries `0.2.x` (atual) e `0.1.x` (anterior) recebem correções de segurança.
+Atualize para a última release antes de reportar um problema.
 
 ## Como reportar
 

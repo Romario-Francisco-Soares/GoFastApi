@@ -108,4 +108,5 @@ Se a mudança alterar alocações de forma intencional, regrave o baseline com
 3. Crie a tag `vX.Y.Z` e faça push dela.
 4. O workflow **Release** valida a tag contra `version.go`, roda os testes,
    empacota o servidor de exemplo e publica a release com checksums.
-5. O workflow **Docs** publica `docs/` no GitHub Pages a cada push em `main`.
+5. O GitHub Pages publica `docs/` a cada push em `main` (deploy nativo a partir
+   da branch `main`, pasta `/docs`).

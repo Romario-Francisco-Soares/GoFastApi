@@ -9,6 +9,16 @@ menores; mudanças incompatíveis serão sempre destacadas aqui.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-09
+
+### Corrigido
+
+- Página `/docs` (Swagger UI) voltou a renderizar: o HTML agora carrega
+  `swagger-ui-standalone-preset.js` depois do bundle e inclui
+  `SwaggerUIStandalonePreset` em `presets`, eliminando o erro
+  `No layout defined for "StandaloneLayout"`. Adicionado teste de regressão em
+  `docs_security_test.go`.
+
 ## [0.2.1] - 2026-12-08
 
 ### Corrigido
@@ -189,7 +199,8 @@ Primeira release pública.
 - `NewTestClient` com cookies, formulários, multipart e requisições cruas.
 - Suíte de testes, fuzz targets e documentação técnica em `docs/index.html`.
 
-[Unreleased]: https://github.com/Romario-Francisco-Soares/GoFastApi/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/Romario-Francisco-Soares/GoFastApi/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/Romario-Francisco-Soares/GoFastApi/releases/tag/v0.2.2
 [0.2.1]: https://github.com/Romario-Francisco-Soares/GoFastApi/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Romario-Francisco-Soares/GoFastApi/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Romario-Francisco-Soares/GoFastApi/releases/tag/v0.1.0

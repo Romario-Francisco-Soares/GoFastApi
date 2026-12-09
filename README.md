@@ -41,7 +41,7 @@ To run the example server:
 go install github.com/Romario-Francisco-Soares/GoFastApi/cmd/server@latest
 ```
 
-The current release is `v0.2.1`. Pin a version in production with `@v0.2.x`.
+The current release is `v0.2.2`. Pin a version in production with `@v0.2.x`.
 
 ---
 

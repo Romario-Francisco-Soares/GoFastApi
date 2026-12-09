@@ -1504,7 +1504,7 @@ func swaggerUIHTML(title, openapiURL string) string {
 	return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>` + title + ` - Swagger UI</title>` +
 		`<meta name="referrer" content="no-referrer">` +
 		`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://unpkg.com; style-src 'unsafe-inline' https://unpkg.com; img-src https://unpkg.com data:; font-src https://unpkg.com; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'">` +
-		`<link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css"></head><body><div id="swagger-ui"></div><script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script><script>const ui = SwaggerUIBundle({url: "` + openapiURL + `", dom_id: '#swagger-ui', presets: [SwaggerUIBundle.presets.apis], layout: "StandaloneLayout"})</script></body></html>`
+		`<link rel="stylesheet" href="https://unpkg.com/swagger-ui-dist@5/swagger-ui.css"></head><body><div id="swagger-ui"></div><script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js"></script><script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-standalone-preset.js"></script><script>const ui = SwaggerUIBundle({url: "` + openapiURL + `", dom_id: '#swagger-ui', presets: [SwaggerUIBundle.presets.apis, SwaggerUIStandalonePreset], layout: "StandaloneLayout"})</script></body></html>`
 }
 
 // redocHTML gera o HTML do ReDoc.

@@ -9,4 +9,4 @@ package gofast
 // Em builds customizados o valor pode ser sobrescrito via linker:
 //
 //	go build -ldflags "-X github.com/Romario-Francisco-Soares/GoFastApi.FrameworkVersion=1.2.3"
-var FrameworkVersion = "0.2.1"
+var FrameworkVersion = "0.2.2"

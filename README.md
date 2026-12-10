@@ -41,7 +41,7 @@ To run the example server:
 go install github.com/Romario-Francisco-Soares/GoFastApi/cmd/server@latest
 ```
 
-The current release is `v0.2.2`. Pin a version in production with `@v0.2.x`.
+The current release is `v0.3.0`. Pin a version in production with `@v0.3.x`.
 
 ---
 
@@ -146,6 +146,7 @@ app.Mount("/static", gofast.NewStaticFiles("./public"))
 - Static routes: O(1) lookup via a map.
 - Dynamic routes: O(M) per-segment lookup through a trie — no linear regex scans.
 - `{id}` captures a single segment; `{filepath:path}` captures the rest (including slashes).
+- `OPTIONS` is answered automatically (`204` + `Allow`) for existing paths without an explicit `OPTIONS` route; an explicit route wins.
 - Per-route middleware is pre-compiled at registration time.
 
 ### 2. Context and binding
@@ -234,6 +235,8 @@ app.Use(gofast.Compression())
 app.Use(gofast.SecurityHeaders(gofast.SecurityHeadersConfig{}))
 app.Use(gofast.Timeout(10 * time.Second))
 ```
+
+`Timeout` buffers normal responses to return a `503` JSON when the deadline expires, but bypasses SSE (`Accept: text/event-stream`) and WebSocket upgrades so `Flush`/`Hijack` keep working. `MaxConnections` limits in-flight requests (including active WebSocket handlers); use `ServerConfig.MaxConnections` to limit real server connections.
 
 `RateLimit` is a per-process token bucket. When multiple workers or replicas must share the same counter, use `RateLimitWithStore` with a `sharedstate` backend. It applies a fixed window per client and defaults to fail-open when the store is unavailable (`FailClosed: true` rejects instead):
 
@@ -467,7 +470,7 @@ app := gofast.New(gofast.DisableDocs())
 
 ### 8. WebSocket and streaming
 
-WebSocket with handshake/upgrade, text/binary/JSON frames, ping/pong, close codes and reasons (`*WebSocketDisconnect`), fragmented-message reassembly, subprotocol negotiation, limits and deadlines. Upgrades are same-origin by default: requests with an `Origin` that does not match `Host` are rejected with `403`, which blocks cross-site WebSocket hijacking. Non-browser clients (no `Origin`) are accepted. Override with `gofast.WebSocketOptions{CheckOrigin: ...}`. Compression extensions such as `permessage-deflate` are not supported. SSE and generic streaming are available with `SSE`, `SSEWithHeartbeat`, `WriteEvent`, `Stream`, `StreamWithContentType`.
+WebSocket with handshake/upgrade, text/binary/JSON frames, ping/pong, close codes and reasons (`*WebSocketDisconnect`), fragmented-message reassembly, subprotocol negotiation, limits and deadlines. Upgrades are same-origin by default: requests with an `Origin` that does not match `Host` are rejected with `403`, which blocks cross-site WebSocket hijacking. Non-browser clients (no `Origin`) are accepted. Override with `gofast.WebSocketOptions{CheckOrigin: ...}`. Compression extensions such as `permessage-deflate` are not supported. WebSocket routes are intentionally excluded from OpenAPI 3.1 and remain visible in `RoutePaths` and the `routes` CLI command. SSE and generic streaming are available with `SSE`, `SSEWithHeartbeat`, `WriteEvent`, `Stream`, `StreamWithContentType`.
 
 ```go
 app.WebSocket("/ws", func(conn *gofast.WebSocketConn) error {
@@ -541,7 +544,7 @@ app := gofast.New(
 )
 ```
 
-`WithMetrics()` instruments every request with `http_requests_total`, `http_request_duration_seconds`, `http_response_size_bytes`, `http_requests_in_flight` and `http_panics_total`. Labels use the resolved route pattern (for example `/items/{id}`) instead of the concrete URL, keeping cardinality low. Customize or disable the endpoint with `WithMetricsPath("/internal/metrics")` or `WithMetricsPath("")`; the in-memory registry remains available via `app.Metrics()`.
+`WithMetrics()` instruments every request with `http_requests_total`, `http_request_duration_seconds`, `http_response_size_bytes`, `http_requests_in_flight` and `http_panics_total`. Labels use the resolved route pattern (for example `/items/{id}`) instead of the concrete URL, keeping cardinality low. Customize or disable the endpoint with `WithMetricsPath("/internal/metrics")` or `WithMetricsPath("")`; the in-memory registry remains available via `app.Metrics()`. The endpoint is served with `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`; `observability.Registry.Handler()` accepts only GET/HEAD (`405` with `Allow` otherwise).
 
 Tracing propagates W3C `traceparent`/`tracestate`. Incoming trace IDs are reused, and every exported span carries `http.method`, `http.route`, `http.status_code`, `service.name` and `service.version`. Handlers can read the active trace ID with `ctx.TraceID()`. Exporters implement `gofast.SpanExporter`; `gofast.NewSpanRecorder(n)` is an in-memory exporter useful for tests and diagnostics.
 

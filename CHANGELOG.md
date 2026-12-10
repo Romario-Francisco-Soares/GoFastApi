@@ -9,6 +9,54 @@ menores; mudanças incompatíveis serão sempre destacadas aqui.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-10
+
+### Adicionado
+
+- `NewStaticFilesChecked` retorna `(*StaticFiles, error)` para detectar diretório
+  inválido; `NewStaticFiles` permanece compatível e responde 404 em caso de erro.
+- `OPTIONS` automático: caminhos existentes sem rota `OPTIONS` explícita
+  respondem `204 No Content` com `Allow` (GET, HEAD, OPTIONS). Rotas `OPTIONS`
+  explícitas continuam tendo precedência, inclusive com mount catch-all.
+- `OnError` aceita predicado `func(error) bool` e passa a ter ordem
+  determinística (o último registro compatível vence).
+- Testes de regressão cobrindo a cadeia real de `App.Run`, SSE/WebSocket,
+  `TrustedHost`, `HTTPSRedirect`, `MaxConnections` e os contratos de
+  `EmptyResponse`/`RouteOption`.
+
+### Corrigido
+
+- SSE e WebSocket voltam a funcionar com `DefaultServerConfig()`: o wrapper do
+  `AccessLog` agora preserva `http.Flusher`, `http.Hijacker`, `Unwrap` e
+  `io.ReaderFrom`.
+- 405 é preservado quando existe mount catch-all; um `Mount("/")` não converte
+  mais um 405 legítimo em 404.
+- Corpo acima de `MaxBodyBytes` retorna 413 (via `*http.MaxBytesError`) em vez
+  de 422.
+- `SignJWT` preenche `iss`/`aud` a partir de `JWTConfig` quando as claims estão
+  vazias, permitindo validar o token com `ParseJWT` e a mesma configuração.
+- Rotas criadas via `Group` aparecem em `RoutePaths`, `RoutesCount` e no comando
+  `routes` da CLI.
+- `OnError` deixou de causar panic ao registrar predicados e não depende mais da
+  ordem aleatória de um map.
+- `Timeout` não bufferiza SSE (`Accept: text/event-stream`) nem upgrade de
+  WebSocket, preservando `Flush`/`Hijack`; o 503 JSON continua para handlers
+  normais que excedem o prazo.
+
+### Alterado
+
+- `Compression` preserva `http.Hijacker` no wrapper de gzip.
+- `ConcurrencyLimit` e `MaxConnections` respondem 503 com
+  `Content-Type: application/json; charset=utf-8`.
+- Rotas WebSocket continuam intencionalmente fora do OpenAPI 3.1, mas aparecem
+  em `RoutePaths` e na CLI.
+
+### Segurança
+
+- `/metrics` e `observability.Registry.Handler()` enviam
+  `Cache-Control: no-store` e `X-Content-Type-Options: nosniff`; o handler
+  exportado aceita apenas GET/HEAD (405 com `Allow` nos demais métodos).
+
 ## [0.2.2] - 2026-12-09
 
 ### Corrigido
@@ -199,7 +247,8 @@ Primeira release pública.
 - `NewTestClient` com cookies, formulários, multipart e requisições cruas.
 - Suíte de testes, fuzz targets e documentação técnica em `docs/index.html`.
 
-[Unreleased]: https://github.com/Romario-Francisco-Soares/GoFastApi/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/Romario-Francisco-Soares/GoFastApi/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Romario-Francisco-Soares/GoFastApi/releases/tag/v0.3.0
 [0.2.2]: https://github.com/Romario-Francisco-Soares/GoFastApi/releases/tag/v0.2.2
 [0.2.1]: https://github.com/Romario-Francisco-Soares/GoFastApi/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Romario-Francisco-Soares/GoFastApi/releases/tag/v0.2.0

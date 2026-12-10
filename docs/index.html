@@ -272,6 +272,7 @@ app.Mount("/static", gofast.NewStaticFiles("./public"))</code></pre>
         <li><code>{id}</code> captura segmento único; <code>{filepath:path}</code> captura o restante (incluindo barras).</li>
         <li>GET responde HEAD com o corpo suprimido.</li>
         <li>405/Allow é gerado quando caminho existe, mas o método não.</li>
+        <li><code>OPTIONS</code> é respondido automaticamente (<code>204</code> + <code>Allow</code>) em caminhos existentes sem rota <code>OPTIONS</code> explícita; uma rota explícita tem precedência.</li>
         <li>Middlewares por rota são pré-compilados no registro, não reconstruídos por requisição.</li>
       </ul>
     </section>
@@ -404,12 +405,12 @@ app.GET("/private", func(ctx *gofast.Context) (any, error) {
         <tr><td>SecurityHeaders</td><td>nosniff, X-Frame-Options, Referrer-Policy; HSTS/CSP opcionais.</td></tr>
         <tr><td>BodyLimit</td><td>Limita tamanho de body.</td></tr>
         <tr><td>ConcurrencyLimit</td><td>Limita simultaneidade no handler.</td></tr>
-        <tr><td>MaxConnections</td><td>Limite por middleware; também há ConnState no modo single.</td></tr>
+        <tr><td>MaxConnections</td><td>Conta requisições em andamento (inclui handler WebSocket ativo), não sockets; para conexões reais use <code>ServerConfig.MaxConnections</code>.</td></tr>
         <tr><td>Proxy / TrustedHost</td><td>Headers de proxy confiáveis, root/base path e allowlist de hosts.</td></tr>
         <tr><td>HTTPSRedirect</td><td>Redirecionamento para HTTPS.</td></tr>
         <tr><td>Recovery</td><td>Recuperação de panic → 500 sem expor stack ao cliente.</td></tr>
         <tr><td>RequestID</td><td>Identificação de requisição (X-Request-ID) para rastreamento.</td></tr>
-        <tr><td>Timeout</td><td>Timeout por contexto com 503 Service Unavailable.</td></tr>
+        <tr><td>Timeout</td><td>Bufferiza respostas normais e retorna 503 JSON no prazo; SSE e upgrade WebSocket passam direto, preservando <code>Flush</code>/<code>Hijack</code>.</td></tr>
         <tr><td>RateLimit</td><td>Token bucket em memória por IP, configurado por <code>RateLimit("100/minute")</code>.</td></tr>
         <tr><td>RateLimitWithStore</td><td>Janela fixa com contador compartilhado em <code>sharedstate</code> (Redis/MemoryStore); envia <code>X-RateLimit-*</code> e suporta fail-open/fail-closed.</td></tr>
         <tr><td>RateLimitRoute</td><td>Rate limit compartilhado isolado por rota/grupo via <code>SharedRateLimitConfig.Scope</code>.</td></tr>
@@ -423,6 +424,7 @@ app.Use(gofast.CORS(gofast.CORSConfig{
 }))
 app.Use(gofast.Compression())
 app.Use(gofast.Timeout(10 * time.Second))</code></pre>
+      <p><code>Timeout</code> bufferiza respostas normais para devolver <code>503</code> JSON quando o prazo expira, mas não intercepta SSE (<code>Accept: text/event-stream</code>) nem upgrade de WebSocket, para que <code>http.Flusher</code>/<code>http.Hijacker</code> continuem disponíveis. <code>MaxConnections</code> limita requisições em andamento (incluindo handlers WebSocket ativos); para limitar conexões reais do servidor, use <code>ServerConfig.MaxConnections</code>.</p>
       <p><code>RateLimit</code> é um token bucket por processo. Para múltiplos workers/réplicas, <code>RateLimitWithStore</code> mantém o contador em um backend <code>sharedstate</code>, aplicando uma janela fixa por cliente. Por padrão falha aberto quando o store está indisponível; use <code>FailClosed: true</code> para rejeitar.</p>
       <pre><button class="copy">Copiar</button><code>store, err := sharedstate.NewRedisStore(sharedstate.RedisConfig{Addr: "redis:6379"})
 if err != nil {
@@ -632,6 +634,7 @@ app.AddSecurityScheme("ApiKey", gofast.APIKeyScheme("X-API-Key", gofast.APIKeyHe
         }
     }
 }, gofast.WebSocketOptions{Subprotocols: []string{"chat"}})</code></pre>
+      <p>Rotas WebSocket são intencionalmente excluídas do OpenAPI 3.1 (o padrão não representa upgrade de protocolo), mas continuam visíveis em <code>RoutePaths</code> e no comando <code>routes</code> da CLI. O middleware <code>Timeout</code> também não bufferiza SSE nem upgrades, mantendo <code>Flush</code>/<code>Hijack</code>.</p>
       <p>SSE e streaming genérico são fornecidos por <code>SSE</code>, <code>SSEWithHeartbeat</code>, <code>WriteEvent</code>, <code>Stream</code> e <code>StreamWithContentType</code>. Em deploy, ajuste os timeouts do servidor e do reverse proxy para conexões longas.</p>
     </section>
 
@@ -765,7 +768,7 @@ go test -run=^$ -fuzz=FuzzTrieLookup -fuzztime=10s</code></pre>
     gofast.WithTracing(),              // span por requisição
     gofast.WithSpanExporter(recorder), // exportador plugável
 )</code></pre>
-      <p>Métricas coletadas: <code>http_requests_total</code>, <code>http_request_duration_seconds</code>, <code>http_response_size_bytes</code>, <code>http_requests_in_flight</code> e <code>http_panics_total</code>. O label <code>route</code> usa o padrão resolvido (ex: <code>/items/{id}</code>) em vez da URL concreta, mantendo baixa cardinalidade. Personalize o endpoint com <code>WithMetricsPath("/internal/metrics")</code> ou desabilite a rota com <code>WithMetricsPath("")</code>; o registro em memória continua acessível via <code>app.Metrics()</code>.</p>
+      <p>Métricas coletadas: <code>http_requests_total</code>, <code>http_request_duration_seconds</code>, <code>http_response_size_bytes</code>, <code>http_requests_in_flight</code> e <code>http_panics_total</code>. O label <code>route</code> usa o padrão resolvido (ex: <code>/items/{id}</code>) em vez da URL concreta, mantendo baixa cardinalidade. Personalize o endpoint com <code>WithMetricsPath("/internal/metrics")</code> ou desabilite a rota com <code>WithMetricsPath("")</code>; o registro em memória continua acessível via <code>app.Metrics()</code>. O endpoint envia <code>Cache-Control: no-store</code> e <code>X-Content-Type-Options: nosniff</code>; <code>observability.Registry.Handler()</code> aceita apenas GET/HEAD (405 com <code>Allow</code> nos demais métodos).</p>
       <p>O tracing propaga <code>traceparent</code>/<code>tracestate</code>, reutiliza o trace ID recebido e exporta spans com <code>http.method</code>, <code>http.route</code>, <code>http.status_code</code>, <code>service.name</code> e <code>service.version</code>. Handlers leem o trace ativo com <code>ctx.TraceID()</code>. Exportadores implementam <code>gofast.SpanExporter</code>; <code>gofast.NewSpanRecorder(n)</code> é um exportador em memória para testes e diagnóstico.</p>
       <table><thead><tr><th>Componente</th><th>Descrição</th></tr></thead><tbody>
         <tr><td><code>Registry</code></td><td>Registro de métricas com labels, contadores, gauges e histogramas; exposição Prometheus.</td></tr>
@@ -843,13 +846,13 @@ defer reloader.Stop()</code></pre>
       <p>O projeto segue <a href="https://semver.org/lang/pt-BR/">Semantic Versioning</a> e mantém o histórico no <a href="https://github.com/Romario-Francisco-Soares/GoFastApi/blob/main/CHANGELOG.md">CHANGELOG.md</a>. Enquanto a série é <code>0.y.z</code>, a API pública pode mudar em releases menores; mudanças incompatíveis são sempre destacadas no changelog.</p>
       <div class="grid2">
         <div class="card"><h3>Fonte única de versão</h3><p><code>gofast.FrameworkVersion</code> alimenta o OpenAPI, o atributo <code>service.version</code> do tracing e o comando <code>version</code> da CLI. Builds customizados podem sobrescrever o valor via <code>-ldflags</code>.</p></div>
-        <div class="card"><h3>Instalação e pin</h3><p>Use <code>@latest</code> para experimentar e <code>@v0.2.x</code> em produção. O módulo exige Go 1.26.11 ou mais novo.</p></div>
+        <div class="card"><h3>Instalação e pin</h3><p>Use <code>@latest</code> para experimentar e <code>@v0.3.x</code> em produção. O módulo exige Go 1.26.11 ou mais novo.</p></div>
       </div>
       <pre><button class="copy">Copiar</button><code>go get github.com/Romario-Francisco-Soares/GoFastApi@latest
 go install github.com/Romario-Francisco-Soares/GoFastApi/cmd/server@latest
 
 # o binário instalado se chama "server"
-server version   # GoFastAPI v0.2.2</code></pre>
+server version   # GoFastAPI v0.3.0</code></pre>
       <h3>Automação de release</h3>
       <ul>
         <li><strong>Tag <code>vX.Y.Z</code></strong> dispara o workflow de release, que confere a tag contra <code>version.go</code>, roda testes e <code>go vet</code>.</li>

@@ -184,7 +184,10 @@ type JWTConfig struct {
 }
 
 // SignJWT assina as claims e retorna um token JWT compacto. Quando IssuedAt é
-// zero, o instante atual é preenchido automaticamente.
+// zero, o instante atual é preenchido automaticamente. Issuer e Audience das
+// claims vazias são preenchidos a partir de cfg, garantindo que o token emitido
+// passe na validação de ParseJWT com a mesma configuração. Claims explícitas
+// prevalecem.
 func SignJWT(claims JWTClaims, cfg JWTConfig) (string, error) {
 	alg, err := normalizeJWTAlgorithm(cfg.Algorithm)
 	if err != nil {
@@ -192,6 +195,12 @@ func SignJWT(claims JWTClaims, cfg JWTConfig) (string, error) {
 	}
 	if claims.IssuedAt == 0 {
 		claims.IssuedAt = time.Now().Unix()
+	}
+	if claims.Issuer == "" {
+		claims.Issuer = cfg.Issuer
+	}
+	if len(claims.Audience) == 0 && len(cfg.Audience) > 0 {
+		claims.Audience = append([]string(nil), cfg.Audience...)
 	}
 	header := map[string]string{"alg": string(alg), "typ": "JWT"}
 	if cfg.KeyID != "" {

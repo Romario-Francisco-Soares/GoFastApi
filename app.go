@@ -35,7 +35,7 @@ type App struct {
 	middleware          []Middleware
 	onStart             []LifecycleHook
 	onStop              []LifecycleHook
-	exceptionHandlers   map[interface{}]ErrorHandler
+	exceptionHandlers   []errorHandlerEntry
 	dependencyOverrides map[interface{}]interface{}
 	state               *State
 	serverConfig        *ServerConfig
@@ -186,7 +186,7 @@ func New(opts ...Option) *App {
 		middleware:          []Middleware{},
 		onStart:             []LifecycleHook{},
 		onStop:              []LifecycleHook{},
-		exceptionHandlers:   make(map[interface{}]ErrorHandler),
+		exceptionHandlers:   []errorHandlerEntry{},
 		dependencyOverrides: make(map[interface{}]interface{}),
 		state:               NewState(),
 		title:               "GoFastAPI",
@@ -294,6 +294,11 @@ func (a *App) TRACE(path string, handler any, opts ...any) {
 }
 
 // WebSocket registra uma rota de WebSocket.
+// WebSocket registra uma rota WebSocket no App.
+//
+// Rotas WebSocket são intencionalmente excluídas do OpenAPI 3.1 (o padrão não
+// define uma operação para upgrade). Elas continuam aparecendo em RoutePaths e
+// na CLI `routes`.
 func (a *App) WebSocket(path string, handler any, opts ...any) {
 	a.router.AddWebSocket(path, handler, opts...)
 }
@@ -314,7 +319,9 @@ func (a *App) Mount(path string, h http.Handler) {
 }
 
 // RoutePaths retorna os caminhos das rotas registradas (para testes/debug).
+// Sub-routers criados via Group são mesclados antes da leitura.
 func (a *App) RoutePaths() []string {
+	a.router.mergeSubRouters()
 	a.router.mu.RLock()
 	defer a.router.mu.RUnlock()
 	paths := make([]string, 0, len(a.router.allRoutes))
@@ -325,7 +332,9 @@ func (a *App) RoutePaths() []string {
 }
 
 // RoutesCount retorna o número de rotas registradas (para testes/debug).
+// Sub-routers criados via Group são mesclados antes da leitura.
 func (a *App) RoutesCount() int {
+	a.router.mergeSubRouters()
 	a.router.mu.RLock()
 	defer a.router.mu.RUnlock()
 	return len(a.router.allRoutes)
@@ -361,11 +370,21 @@ func (a *App) DI() *DIContainer {
 	return a.di
 }
 
-// OnError registra um handler de exceção para um tipo específico.
+// errorHandlerEntry associa um tipo/predicado a um handler de erro. A ordem de
+// registro é preservada (slice, não map) para tornar o despacho determinístico.
+type errorHandlerEntry struct {
+	key     any
+	handler ErrorHandler
+}
+
+// OnError registra um handler de exceção para um tipo específico, um erro
+// sentinela ou um predicado func(error) bool. Registros são avaliados na ordem
+// inversa de registro: o último compatível vence. Isso mantém a semântica
+// previsível mesmo quando um predicado genérico e um tipo específico coexistem.
 func (a *App) OnError(typeOrPredicate any, handler ErrorHandler) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.exceptionHandlers[typeOrPredicate] = handler
+	a.exceptionHandlers = append(a.exceptionHandlers, errorHandlerEntry{key: typeOrPredicate, handler: handler})
 }
 
 // AddSecurityScheme registra um esquema de segurança no OpenAPI.
@@ -443,122 +462,38 @@ func (a *App) handlerWithLogger(logger *slog.Logger) http.Handler {
 	return middleware.Recovery(logger)(handler)
 }
 
-// prepareRouter injeta o container DI e o tratador de erros em todas as rotas,
-// incluindo as de sub-routers criados via Group, e recompila os handlers.
-func (a *App) prepareRouter(r *Router) {
-	r.mu.Lock()
-	for _, route := range r.allRoutes {
-		a.prepareRoute(route)
-	}
-	subs := append([]*Router(nil), r.subRouters...)
-	r.mu.Unlock()
-
-	for _, sub := range subs {
-		a.prepareRouter(sub)
-	}
-}
-
-func (a *App) prepareRoute(route *Route) {
-	route.errorHandler = a.handleError
-	route.di = a.di
-	if route.Method != "MOUNT" {
-		route.Plan = compileHandler(route.rawHandler, route)
-		route.compiledHandler = compileRouteHTTPHandler(route)
-	}
-}
-
-func (a *App) handleError(ctx *Context, err error) bool {
-	a.mu.RLock()
-	handlers := make(map[interface{}]ErrorHandler, len(a.exceptionHandlers))
-	for key, handler := range a.exceptionHandlers {
-		handlers[key] = handler
-	}
-	a.mu.RUnlock()
-	for key, handler := range handlers {
-		matched := false
-		switch k := key.(type) {
-		case reflect.Type:
-			if k != nil && k.Implements(reflect.TypeOf((*error)(nil)).Elem()) {
-				target := reflect.New(k).Interface()
-				matched = errors.As(err, target)
-			} else {
-				matched = reflect.TypeOf(err) == k
-			}
-		case error:
-			matched = errors.Is(err, k)
-		case func(error) bool:
-			matched = k(err)
-		default:
-			matched = reflect.TypeOf(err) == reflect.TypeOf(key)
-		}
-		if matched && handler != nil {
-			return handler(ctx, err) == nil
-		}
-	}
-	return false
-}
-
-// State retorna o estado compartilhado da aplicação.
-func (a *App) State() *State { return a.state }
-
-// OpenAPI gera o documento OpenAPI 3.1.
-func (a *App) OpenAPI() *OpenAPIDocument {
-	doc := NewOpenAPIDocument(a.title, a.version, a.description)
-	doc.Servers = []Server{{URL: "/"}}
-
-	registry := newSchemaRegistry()
-	doc.Paths = a.router.openAPIPathsWithRegistry(registry)
-	registry.ensureValidationSchemas()
-
-	var securitySchemes map[string]SecurityScheme
-	if a.openAPIDoc != nil && a.openAPIDoc.Components != nil {
-		securitySchemes = a.openAPIDoc.Components.SecuritySchemes
-	}
-
-	schemas := registry.schemasSnapshot()
-	if len(schemas) > 0 || len(securitySchemes) > 0 {
-		doc.Components = &Components{
-			Schemas:         schemas,
-			SecuritySchemes: securitySchemes,
-		}
-	}
-
-	return doc
-}
-
-// Run inicia o servidor de produção (equivalente a uvicorn.run).
-//
-// Quando cfg.Workers > 1, inicia o Supervisor multi-processo que gerencia N
-// processos filhos, cada um servindo no mesmo socket compartilhado.
-// Quando a variável de ambiente GOFAST_WORKER=1 está definida, o processo
-// é um worker filho e serve diretamente com o listener herdado via file
-// descriptor (GOFAST_LISTENER_FD).
-func (a *App) Run(cfg ServerConfig) error {
-	a.stopOnce = sync.Once{}
-	a.stopErr = nil
-	cfg = normalizeServerConfig(cfg)
-	a.serverConfig = &cfg
-
-	// Configurar logging
-	logger := slog.Default()
+// resolveServerLogger devolve o logger configurado para o servidor, aplicando
+// o nível de log de ServerConfig quando nenhum logger explícito é informado.
+func resolveServerLogger(cfg ServerConfig) *slog.Logger {
 	if cfg.Logger != nil {
-		logger = cfg.Logger
-	} else {
-		var level slog.Level
-		switch cfg.LogLevel {
-		case "debug":
-			level = slog.LevelDebug
-		case "info":
-			level = slog.LevelInfo
-		case "warn", "warning":
-			level = slog.LevelWarn
-		case "error":
-			level = slog.LevelError
-		default:
-			level = slog.LevelInfo
-		}
-		logger = slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
+		return cfg.Logger
 	}
+	var level slog.Level
+	switch cfg.LogLevel {
+	case "debug":
+		level = slog.LevelDebug
+	case "info":
+		level = slog.LevelInfo
+	case "warn", "warning":
+		level = slog.LevelWarn
+	case "error":
+		level = slog.LevelError
+	default:
+		level = slog.LevelInfo
+	}
+	return slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
+}
+
+// buildRunHandler monta a cadeia HTTP usada por Run: handler da aplicação,
+// middlewares automáticos derivados de ServerConfig e recovery externo.
+//
+// A função existe separada de Run para que a mesma cadeia (incluindo o access
+// log automático) seja exercitada em testes sem abrir um listener real.
+func (a *App) buildRunHandler(cfg ServerConfig, logger *slog.Logger) http.Handler {
+	if logger == nil {
+		logger = resolveServerLogger(cfg)
+	}
+	cfg = normalizeServerConfig(cfg)
 
 	// Adicionar middlewares automáticos baseados na configuração
 	autoMiddleware := []Middleware{}
@@ -615,6 +550,114 @@ func (a *App) Run(cfg ServerConfig) error {
 		})
 	}
 
+	originalHandler := a.handlerWithLogger(logger)
+	wrappedHandler := originalHandler
+	for i := len(autoMiddleware) - 1; i >= 0; i-- {
+		wrappedHandler = autoMiddleware[i](wrappedHandler)
+	}
+	// Guarda externa: panics em middleware automático (fora do recovery do
+	// router) também resultam em 500 isolado por requisição.
+	return middleware.Recovery(logger)(wrappedHandler)
+}
+
+// prepareRouter injeta o container DI e o tratador de erros em todas as rotas,
+// incluindo as de sub-routers criados via Group, e recompila os handlers.
+func (a *App) prepareRouter(r *Router) {
+	r.mu.Lock()
+	for _, route := range r.allRoutes {
+		a.prepareRoute(route)
+	}
+	subs := append([]*Router(nil), r.subRouters...)
+	r.mu.Unlock()
+
+	for _, sub := range subs {
+		a.prepareRouter(sub)
+	}
+}
+
+func (a *App) prepareRoute(route *Route) {
+	route.errorHandler = a.handleError
+	route.di = a.di
+	if route.Method != "MOUNT" {
+		route.Plan = compileHandler(route.rawHandler, route)
+		route.compiledHandler = compileRouteHTTPHandler(route)
+	}
+}
+
+func (a *App) handleError(ctx *Context, err error) bool {
+	a.mu.RLock()
+	handlers := append([]errorHandlerEntry(nil), a.exceptionHandlers...)
+	a.mu.RUnlock()
+	// Último registro compatível vence: percorre do fim para o início.
+	for i := len(handlers) - 1; i >= 0; i-- {
+		entry := handlers[i]
+		matched := false
+		switch k := entry.key.(type) {
+		case reflect.Type:
+			if k != nil && k.Implements(reflect.TypeOf((*error)(nil)).Elem()) {
+				target := reflect.New(k).Interface()
+				matched = errors.As(err, target)
+			} else {
+				matched = reflect.TypeOf(err) == k
+			}
+		case error:
+			matched = errors.Is(err, k)
+		case func(error) bool:
+			matched = k(err)
+		default:
+			matched = reflect.TypeOf(err) == reflect.TypeOf(entry.key)
+		}
+		if matched && entry.handler != nil {
+			return entry.handler(ctx, err) == nil
+		}
+	}
+	return false
+}
+
+// State retorna o estado compartilhado da aplicação.
+func (a *App) State() *State { return a.state }
+
+// OpenAPI gera o documento OpenAPI 3.1.
+func (a *App) OpenAPI() *OpenAPIDocument {
+	doc := NewOpenAPIDocument(a.title, a.version, a.description)
+	doc.Servers = []Server{{URL: "/"}}
+
+	registry := newSchemaRegistry()
+	doc.Paths = a.router.openAPIPathsWithRegistry(registry)
+	registry.ensureValidationSchemas()
+
+	var securitySchemes map[string]SecurityScheme
+	if a.openAPIDoc != nil && a.openAPIDoc.Components != nil {
+		securitySchemes = a.openAPIDoc.Components.SecuritySchemes
+	}
+
+	schemas := registry.schemasSnapshot()
+	if len(schemas) > 0 || len(securitySchemes) > 0 {
+		doc.Components = &Components{
+			Schemas:         schemas,
+			SecuritySchemes: securitySchemes,
+		}
+	}
+
+	return doc
+}
+
+// Run inicia o servidor de produção (equivalente a uvicorn.run).
+//
+// Quando cfg.Workers > 1, inicia o Supervisor multi-processo que gerencia N
+// processos filhos, cada um servindo no mesmo socket compartilhado.
+// Quando a variável de ambiente GOFAST_WORKER=1 está definida, o processo
+// é um worker filho e serve diretamente com o listener herdado via file
+// descriptor (GOFAST_LISTENER_FD).
+func (a *App) Run(cfg ServerConfig) error {
+	a.stopOnce = sync.Once{}
+	a.stopErr = nil
+	cfg = normalizeServerConfig(cfg)
+	a.serverConfig = &cfg
+
+	// Configurar logging
+	logger := resolveServerLogger(cfg)
+
 	if cfg.Reload && cfg.Workers > 1 {
 		return fmt.Errorf("Reload and Workers > 1 are mutually exclusive")
 	}
@@ -649,14 +692,7 @@ func (a *App) Run(cfg ServerConfig) error {
 	}
 
 	// Construir o handler com todos os middlewares (apenas uma vez)
-	originalHandler := a.handlerWithLogger(logger)
-	wrappedHandler := originalHandler
-	for i := len(autoMiddleware) - 1; i >= 0; i-- {
-		wrappedHandler = autoMiddleware[i](wrappedHandler)
-	}
-	// Guarda externa: panics em middleware automático (fora do recovery do
-	// router) também resultam em 500 isolado por requisição.
-	wrappedHandler = middleware.Recovery(logger)(wrappedHandler)
+	wrappedHandler := a.buildRunHandler(cfg, logger)
 
 	// Worker filho: cada processo executa seus próprios hooks de startup.
 	if os.Getenv("GOFAST_WORKER") == "1" {
@@ -1254,6 +1290,11 @@ func (a *App) Shutdown(ctx context.Context) error {
 }
 
 // RouteOption configura uma rota.
+//
+// Rotas entram no OpenAPI por padrão (IncludeInSchema é o padrão efetivo). O
+// campo IncludeInSchema existe para explicitar a inclusão; definir o valor zero
+// (false) não remove a rota do schema. Para excluir uma rota use
+// ExcludeInSchema. Se ambos forem definidos, ExcludeInSchema vence.
 type RouteOption struct {
 	StatusCode      int
 	Tags            []string

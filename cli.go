@@ -232,6 +232,7 @@ func (c *CLI) routesCmd(args []string) int {
 		}
 	}
 
+	c.app.router.mergeSubRouters()
 	c.app.router.mu.RLock()
 	routes := append([]*Route(nil), c.app.router.allRoutes...)
 	c.app.router.mu.RUnlock()

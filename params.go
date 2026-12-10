@@ -1,7 +1,9 @@
 package gofast
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"strconv"
 	"strings"
@@ -260,8 +262,19 @@ func parseOptionalInt(raw string) *int {
 }
 
 // newBodyValidationError converte uma falha de decodificação do corpo JSON em
-// um ValidationError (HTTP 422), evitando expor um 500 para entrada inválida.
-func newBodyValidationError(err error) *ValidationError {
+// um erro HTTP adequado. Corpo acima do limite (http.MaxBytesReader) vira 413;
+// as demais falhas de decodificação viram ValidationError (HTTP 422), evitando
+// expor um 500 para entrada inválida.
+func newBodyValidationError(err error) error {
+	var maxBytesErr *http.MaxBytesError
+	if errors.As(err, &maxBytesErr) {
+		return &HTTPError{
+			Status:  http.StatusRequestEntityTooLarge,
+			Code:    "request_entity_too_large",
+			Message: "request body too large",
+			Cause:   err,
+		}
+	}
 	return &ValidationError{Errors: []ValidationErrorDetail{{
 		Location: []string{"body"},
 		Code:     "value_error.json",

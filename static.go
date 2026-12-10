@@ -22,14 +22,26 @@ type StaticFiles struct {
 	fsys       fs.FS
 }
 
-// NewStaticFiles cria um handler de arquivos estáticos.
+// NewStaticFiles cria um handler de arquivos estáticos. Por compatibilidade,
+// erros ao abrir o diretório são silenciados e o handler responde 404. Use
+// NewStaticFilesChecked para detectar a falha.
 func NewStaticFiles(directory string) *StaticFiles {
-	root, err := os.OpenRoot(directory)
+	files, err := NewStaticFilesChecked(directory)
 	if err != nil {
 		return &StaticFiles{}
 	}
+	return files
+}
+
+// NewStaticFilesChecked cria um handler de arquivos estáticos e devolve o erro
+// ao abrir o diretório. Em caso de erro, o handler retornado é nil.
+func NewStaticFilesChecked(directory string) (*StaticFiles, error) {
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return nil, err
+	}
 	fsys := root.FS()
-	return &StaticFiles{fileServer: http.FileServerFS(fsys), root: root, fsys: fsys}
+	return &StaticFiles{fileServer: http.FileServerFS(fsys), root: root, fsys: fsys}, nil
 }
 
 // Close libera o handle do diretório raiz.

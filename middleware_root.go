@@ -59,6 +59,7 @@ func SecurityHeaders(config SecurityHeadersConfig) Middleware {
 
 // Timeout limita o tempo de execução de um handler.
 // Se o handler não finalizar dentro do tempo limite, retorna 503 Service Unavailable.
+// Requisições SSE e de upgrade WebSocket são encaminhadas sem buffering.
 // É um wrapper sobre middleware.Timeout para exposição no pacote raiz.
 func Timeout(d time.Duration) Middleware {
 	return middleware.Timeout(d)
@@ -75,6 +76,10 @@ func ConcurrencyLimit(limit int) Middleware {
 }
 
 // MaxConnections limita o número total de conexões ativas.
+//
+// O limite conta requisições em andamento no middleware, incluindo handlers
+// WebSocket enquanto executam. Para limitar conexões reais do servidor, use
+// ServerConfig.MaxConnections.
 // É um wrapper sobre middleware.MaxConnections para exposição no pacote raiz.
 func MaxConnections(max int) Middleware {
 	return middleware.MaxConnections(max)

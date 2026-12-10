@@ -235,6 +235,10 @@ func (r *StreamResponse) Render(w http.ResponseWriter) error {
 }
 
 // EmptyResponse retorna uma resposta vazia.
+//
+// O status padrão é 204 No Content, o corpo é vazio e nenhum Content-Type é
+// enviado (compatível com a semântica HTTP para 204). Para uma resposta vazia
+// com outro status, use NewBaseResponse com o status desejado.
 type EmptyResponse struct {
 	*BaseResponse
 }

@@ -303,9 +303,24 @@ func writeSample(b *strings.Builder, name string, labels Labels, value float64) 
 }
 
 // Handler retorna um http.Handler que expõe o registro em formato Prometheus.
+//
+// O handler é endurecido para exposição: responde apenas GET/HEAD
+// (405 com Allow nos demais métodos) e envia Cache-Control: no-store e
+// X-Content-Type-Options: nosniff, evitando cache de métricas e sniffing.
 func (r *Registry) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if req.Method != http.MethodGet && req.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		if req.Method == http.MethodHead {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		_ = r.WritePrometheus(w)
 	})
 }

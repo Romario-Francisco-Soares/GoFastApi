@@ -38,8 +38,9 @@ func ConcurrencyLimit(limit int) func(http.Handler) http.Handler {
 			mu.Lock()
 			if active >= limit {
 				mu.Unlock()
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				w.WriteHeader(http.StatusServiceUnavailable)
-				w.Write([]byte(`{"error":"Server busy, too many concurrent requests"}`))
+				_, _ = w.Write([]byte(`{"error":"Server busy, too many concurrent requests"}`))
 				return
 			}
 			active++
@@ -57,6 +58,12 @@ func ConcurrencyLimit(limit int) func(http.Handler) http.Handler {
 }
 
 // MaxConnections middleware limita o número total de conexões ativas.
+//
+// O limite é baseado no número de requisições em andamento neste middleware,
+// não em sockets TCP. Uma rota WebSocket permanece contabilizada enquanto o
+// handler do WebSocket estiver executando (a conexão hijacked continua ativa).
+// Para limitar conexões reais do servidor, use ServerConfig.MaxConnections,
+// que opera em nível de ConnState e trata StateHijacked como estado terminal.
 func MaxConnections(max int) func(http.Handler) http.Handler {
 	if max <= 0 {
 		return func(next http.Handler) http.Handler { return next }
@@ -71,8 +78,9 @@ func MaxConnections(max int) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
 			if active >= max {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				w.WriteHeader(http.StatusServiceUnavailable)
-				w.Write([]byte(`{"error":"Server busy, too many connections"}`))
+				_, _ = w.Write([]byte(`{"error":"Server busy, too many connections"}`))
 				mu.Unlock()
 				return
 			}

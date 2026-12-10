@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"log/slog"
@@ -131,3 +132,45 @@ func (w *responseWriterWrapper) Write(data []byte) (int, error) {
 	w.size += n
 	return n, err
 }
+
+// Flush implementa http.Flusher para SSE e respostas incrementais.
+func (w *responseWriterWrapper) Flush() {
+	if !w.written {
+		w.WriteHeader(http.StatusOK)
+	}
+	_ = http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+// Hijack implementa http.Hijacker para o upgrade de WebSocket.
+func (w *responseWriterWrapper) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return http.NewResponseController(w.ResponseWriter).Hijack()
+}
+
+// Unwrap permite que http.ResponseController acesse o writer original.
+func (w *responseWriterWrapper) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+// ReadFrom preserva o caminho otimizado de cópia (sendfile) quando disponível.
+func (w *responseWriterWrapper) ReadFrom(src io.Reader) (int64, error) {
+	if !w.written {
+		w.WriteHeader(http.StatusOK)
+	}
+	if rf, ok := w.ResponseWriter.(io.ReaderFrom); ok {
+		n, err := rf.ReadFrom(src)
+		w.size += int(n)
+		return n, err
+	}
+	n, err := io.Copy(w.ResponseWriter, src)
+	w.size += int(n)
+	return n, err
+}
+
+// Garante em tempo de compilação que o wrapper preserva as interfaces opcionais
+// usadas por streaming, WebSocket e cópia otimizada.
+var (
+	_ http.ResponseWriter = (*responseWriterWrapper)(nil)
+	_ http.Flusher        = (*responseWriterWrapper)(nil)
+	_ http.Hijacker       = (*responseWriterWrapper)(nil)
+	_ io.ReaderFrom       = (*responseWriterWrapper)(nil)
+)

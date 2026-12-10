@@ -130,10 +130,15 @@ func (a *App) setupMetrics() {
 		if err := a.metrics.WritePrometheus(&buf); err != nil {
 			return nil, err
 		}
-		return NewBaseResponse(
+		resp := NewBaseResponse(
 			StatusOK,
 			"text/plain; version=0.0.4; charset=utf-8",
 			buf.Bytes(),
-		), nil
+		)
+		// Hardening: métricas não devem ser cacheadas por proxies/clientes e o
+		// corpo não deve ser interpretado como outro tipo.
+		resp.SetHeader("Cache-Control", "no-store")
+		resp.SetHeader("X-Content-Type-Options", "nosniff")
+		return resp, nil
 	}, RouteOption{ExcludeInSchema: true})
 }

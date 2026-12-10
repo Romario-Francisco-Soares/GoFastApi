@@ -960,7 +960,10 @@ func (r *Router) Handler(globalMiddleware []Middleware) http.Handler {
 		}
 
 		// Diferenciar caminho inexistente (404) de método não permitido (405).
-		if selectedRoute == nil && selectedMount == nil {
+		// A verificação acontece mesmo quando existe um mount candidato: um
+		// mount catch-all (ex.: "/") não deve transformar um 405 legítimo em
+		// 404 ao delegar a requisição.
+		if selectedRoute == nil {
 			for candidate := range r.routesByMethod {
 				if candidate == method || candidate == "WEBSOCKET" || candidate == "MOUNT" {
 					continue
@@ -985,6 +988,35 @@ func (r *Router) Handler(globalMiddleware []Middleware) http.Handler {
 			}
 			return
 		}
+		// OPTIONS automático: quando o caminho existe em outro método mas não há
+		// rota OPTIONS explícita, responder 204 com Allow em vez de 405. Rotas
+		// OPTIONS explícitas continuam tendo precedência (selectedRoute).
+		if method == http.MethodOptions && len(allowed) > 0 {
+			if containsString(allowed, http.MethodGet) && !containsString(allowed, http.MethodHead) {
+				allowed = append(allowed, http.MethodHead)
+			}
+			if !containsString(allowed, http.MethodOptions) {
+				allowed = append(allowed, http.MethodOptions)
+			}
+			w.Header().Set("Allow", strings.Join(allowed, ", "))
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		// 405 tem precedência sobre mounts: se o caminho existe em outro método,
+		// responder 405 é mais informativo do que delegar ao catch-all.
+		if len(allowed) > 0 {
+			if containsString(allowed, http.MethodGet) && !containsString(allowed, http.MethodHead) {
+				allowed = append(allowed, http.MethodHead)
+			}
+			if !containsString(allowed, http.MethodOptions) {
+				allowed = append(allowed, http.MethodOptions)
+			}
+			w.Header().Set("Allow", strings.Join(allowed, ", "))
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "method not allowed"})
+			return
+		}
 		if selectedMount != nil {
 			clone := req.Clone(req.Context())
 			u := *req.URL
@@ -998,19 +1030,6 @@ func (r *Router) Handler(globalMiddleware []Middleware) http.Handler {
 			clone.URL = &u
 			setRouteInfo(clone, "MOUNT", strings.TrimSuffix(selectedMount.prefix, "/")+"/*")
 			selectedMount.handler.ServeHTTP(w, clone)
-			return
-		}
-		if len(allowed) > 0 {
-			if containsString(allowed, http.MethodGet) && !containsString(allowed, http.MethodHead) {
-				allowed = append(allowed, http.MethodHead)
-			}
-			if !containsString(allowed, http.MethodOptions) {
-				allowed = append(allowed, http.MethodOptions)
-			}
-			w.Header().Set("Allow", strings.Join(allowed, ", "))
-			w.Header().Set("Content-Type", "application/json; charset=utf-8")
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": "method not allowed"})
 			return
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -1294,6 +1313,10 @@ func (r *Router) openAPIPathsWithRegistry(reg *schemaRegistry) map[string]any {
 }
 
 // WebSocket registra uma rota de WebSocket no router.
+//
+// Rotas WebSocket são excluídas do OpenAPI 3.1 por decisão de projeto: o
+// padrão não representa upgrade de protocolo. Elas permanecem disponíveis em
+// RoutePaths e na CLI.
 func (r *Router) AddWebSocket(path string, handler any, opts ...any) {
 	r.AddRoute("WEBSOCKET", path, handler, opts...)
 }

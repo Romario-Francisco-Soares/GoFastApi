@@ -1,8 +1,10 @@
 package middleware
 
 import (
+	"bufio"
 	"compress/gzip"
 	"mime"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -92,6 +94,24 @@ func (w *gzipResponseWriter) Flush() {
 func (w *gzipResponseWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
+
+// Hijack implementa http.Hijacker para que upgrades (WebSocket) atravessem o
+// wrapper quando ele estiver ativo. Requisições de upgrade normalmente já são
+// encaminhadas sem compressão; esta implementação mantém a compatibilidade com
+// http.ResponseController em qualquer caminho.
+func (w *gzipResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if !w.wroteHeader {
+		w.wroteHeader = true
+	}
+	return http.NewResponseController(w.ResponseWriter).Hijack()
+}
+
+// Garante em tempo de compilação que o wrapper preserva as interfaces
+// opcionais esperadas pela cadeia HTTP.
+var (
+	_ http.Flusher  = (*gzipResponseWriter)(nil)
+	_ http.Hijacker = (*gzipResponseWriter)(nil)
+)
 
 func (w *gzipResponseWriter) close() {
 	if w.gz != nil {

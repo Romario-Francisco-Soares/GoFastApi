@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -13,9 +14,12 @@ import (
 // resultado tardio do handler é descartado, sem escrita concorrente no
 // ResponseWriter.
 //
-// Como a resposta é bufferizada, este middleware não deve envolver rotas de
-// streaming (SSE) nem de upgrade de WebSocket: nesses casos o Flush/Hijack
-// ficaria indisponível. Um prazo menor ou igual a zero desabilita o middleware.
+// Requisições de streaming (SSE, identificadas por Accept: text/event-stream)
+// e de upgrade (WebSocket, via Connection/Upgrade) não são bufferizadas: elas
+// são encaminhadas diretamente, preservando http.Flusher e http.Hijacker. Como
+// o http.TimeoutHandler não implementa essas interfaces, bufferizá-las
+// quebraria SSE e o handshake WebSocket. Nesses casos o prazo não é aplicado.
+// Um prazo menor ou igual a zero desabilita o middleware.
 func Timeout(d time.Duration) func(http.Handler) http.Handler {
 	if d <= 0 {
 		return func(next http.Handler) http.Handler { return next }
@@ -23,9 +27,23 @@ func Timeout(d time.Duration) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		handler := http.TimeoutHandler(next, d, `{"error":"request timeout"}`)
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if isStreamingRequest(r) {
+				next.ServeHTTP(w, r)
+				return
+			}
 			handler.ServeHTTP(&timeoutContentTypeWriter{ResponseWriter: w}, r)
 		})
 	}
+}
+
+// isStreamingRequest detecta requisições que exigem Flush ou Hijack e, portanto,
+// não podem passar pelo buffering do http.TimeoutHandler.
+func isStreamingRequest(r *http.Request) bool {
+	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") ||
+		strings.Contains(strings.ToLower(r.Header.Get("Connection")), "upgrade") {
+		return true
+	}
+	return strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream")
 }
 
 // timeoutContentTypeWriter garante que a resposta 503 gerada pelo

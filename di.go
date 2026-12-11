@@ -46,10 +46,13 @@ func NewDIContainer() *DIContainer {
 // Provide registra um provider. O primeiro resultado define o tipo resolvido.
 // São aceitas assinaturas que retornem T, (T, error), (T, func()) ou
 // (T, func() error). O último resultado representa cleanup/lifespan.
-func (d *DIContainer) Provide(provider any, opts ...ProvideOption) {
-	if err := d.Register(provider, opts...); err != nil {
+// Erros de assinatura são registrados no logger e devolvidos ao chamador.
+func (d *DIContainer) Provide(provider any, opts ...ProvideOption) error {
+	err := d.Register(provider, opts...)
+	if err != nil {
 		d.logger.Error("DI provider registration failed", "error", err)
 	}
+	return err
 }
 
 // Register registra um provider e retorna erros de assinatura/configuração.
@@ -84,6 +87,14 @@ func (d *DIContainer) Register(provider any, opts ...ProvideOption) error {
 	if scope < ScopeSingleton || scope > ScopeTransient {
 		return fmt.Errorf("invalid dependency scope %d", scope)
 	}
+	if scope == ScopeSingleton {
+		contextType := reflect.TypeOf((*Context)(nil))
+		for i := 0; i < ft.NumIn(); i++ {
+			if ft.In(i) == contextType {
+				return fmt.Errorf("%w: singleton providers must not depend on *gofast.Context; move request state to a request-scoped provider", errorDIProviderInvalid)
+			}
+		}
+	}
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -100,9 +111,10 @@ func (d *DIContainer) Register(provider any, opts ...ProvideOption) error {
 // Override substitui o provider do tipo original por um valor ou factory
 // compatível. original pode ser um valor exemplar ou reflect.Type.
 // Deve ser chamado durante a configuração da aplicação, antes de resolver
-// dependências concorrentes. Se um Singleton já foi inicializado, seu cleanup
-// é executado antes de o provider ser substituído.
-func (d *DIContainer) Override(original, replacement any) {
+// dependências concorrentes. O escopo anterior é preservado; sem provider
+// anterior, valores viram Singleton e factories viram Transient. Se um
+// Singleton já foi inicializado, seu cleanup é executado antes da substituição.
+func (d *DIContainer) Override(original, replacement any) error {
 	var originalType reflect.Type
 	if t, ok := original.(reflect.Type); ok {
 		originalType = t
@@ -110,22 +122,21 @@ func (d *DIContainer) Override(original, replacement any) {
 		originalType = reflect.TypeOf(original)
 	}
 	if originalType == nil {
-		d.logger.Error("DI override skipped: original type is nil")
-		return
+		return errors.New("DI override: original type is nil")
 	}
 
 	var factory reflect.Value
+	isFactory := false
 	replacementValue := reflect.ValueOf(replacement)
 	if replacementValue.IsValid() && replacementValue.Kind() == reflect.Func {
 		if replacementValue.Type().NumOut() < 1 || !replacementValue.Type().Out(0).AssignableTo(originalType) {
-			d.logger.Error("DI override skipped: replacement factory has incompatible return type", "original", originalType, "replacement", replacementValue.Type())
-			return
+			return fmt.Errorf("DI override: replacement factory returns %s, want %s", replacementValue.Type().Out(0), originalType)
 		}
 		factory = replacementValue
+		isFactory = true
 	} else {
 		if !replacementValue.IsValid() || !replacementValue.Type().AssignableTo(originalType) {
-			d.logger.Error("DI override skipped: replacement value is not assignable to original type", "original", originalType, "replacement", reflect.TypeOf(replacement))
-			return
+			return fmt.Errorf("DI override: replacement value is not assignable to %s", originalType)
 		}
 		factoryType := reflect.FuncOf(nil, []reflect.Type{originalType}, false)
 		factory = reflect.MakeFunc(factoryType, func([]reflect.Value) []reflect.Value {
@@ -136,7 +147,13 @@ func (d *DIContainer) Override(original, replacement any) {
 	d.mu.Lock()
 	if d.closed {
 		d.mu.Unlock()
-		return
+		return errors.New("dependency container is closed")
+	}
+	scope := ScopeSingleton
+	if entries := d.providers[originalType]; len(entries) > 0 {
+		scope = entries[0].scope
+	} else if isFactory {
+		scope = ScopeTransient
 	}
 	oldCleanup := d.singletonCleanups[originalType]
 	delete(d.singletonCleanups, originalType)
@@ -149,7 +166,7 @@ func (d *DIContainer) Override(original, replacement any) {
 		}
 		d.singletonCleanupOrder = filtered
 	}
-	d.providers[originalType] = []providerEntry{{factory: factory, scope: ScopeTransient}}
+	d.providers[originalType] = []providerEntry{{factory: factory, scope: scope}}
 	delete(d.singletons, originalType)
 	delete(d.singletonErrors, originalType)
 	d.singletonOnce[originalType] = &sync.Once{}
@@ -160,6 +177,7 @@ func (d *DIContainer) Override(original, replacement any) {
 		}
 	}
 	d.logger.Info("DI dependency overridden", "type", originalType)
+	return nil
 }
 
 // Resolve é a forma conveniente de resolução. Para tratamento explícito de
@@ -245,7 +263,9 @@ func (d *DIContainer) resolveSingleton(t reflect.Type, entry providerEntry, ctx 
 	}
 	d.mu.Unlock()
 	once.Do(func() {
-		value, cleanup, err := d.invokeFactory(entry, ctx, stack)
+		// Singletons nunca recebem o Context da requisição que disparou a
+		// resolução; dependências request-scoped falham em vez de vazar estado.
+		value, cleanup, err := d.invokeFactory(entry, nil, stack)
 		d.mu.Lock()
 		if d.closed {
 			d.singletonErrors[t] = errors.New("dependency container closed during singleton initialization")

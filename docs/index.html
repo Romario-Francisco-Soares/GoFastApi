@@ -369,7 +369,7 @@ app.GET("/me", func(ctx *gofast.Context, svc *UserService) (any, error) {
         <tr><td><code>Request()</code></td><td>Uma instância por contexto/requisição (armazenada em <code>ctx.state</code>).</td></tr>
         <tr><td><code>Transient()</code></td><td>Nova instância por resolução.</td></tr>
       </tbody></table>
-      <p>Providers podem retornar <code>T</code>, <code>(T, error)</code>, <code>(T, func())</code> ou <code>(T, func() error)</code>. Dependências cíclicas são detectadas. Cleanups request/transient são executados ao fim da requisição e cleanups singleton no fechamento da aplicação. Overrides devem ocorrer durante o startup/configuração.</p>
+      <p>Providers podem retornar <code>T</code>, <code>(T, error)</code>, <code>(T, func())</code> ou <code>(T, func() error)</code>. Dependências cíclicas são detectadas. Cleanups request/transient são executados ao fim da requisição e cleanups singleton no fechamento da aplicação. <code>app.Provide</code> devolve o erro de registro; providers singleton não podem receber <code>*gofast.Context</code> nem resolver dependências request-scoped. <code>DependencyOverride</code> retorna erro e preserva o escopo anterior.</p>
     </section>
 
     <section id="responses">

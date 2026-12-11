@@ -361,8 +361,9 @@ func (a *App) Group(prefix string, opts ...GroupOption) *Router {
 }
 
 // Provide registra uma dependência no container DI por instância de App.
-func (a *App) Provide(provider any, opts ...ProvideOption) {
-	a.di.Provide(provider, opts...)
+// O erro de assinatura é devolvido para que a configuração falhe no startup.
+func (a *App) Provide(provider any, opts ...ProvideOption) error {
+	return a.di.Provide(provider, opts...)
 }
 
 // DI retorna o container DI por instância de App.
@@ -441,9 +442,10 @@ func (a *App) OnStop(hook LifecycleHook) {
 	a.onStop = append(a.onStop, hook)
 }
 
-// DependencyOverride substitui uma dependência (para testes).
-func (a *App) DependencyOverride(original, replacement interface{}) {
-	a.di.Override(original, replacement)
+// DependencyOverride substitui uma dependência (para testes). O escopo anterior
+// é preservado e configurações inválidas retornam erro em vez de logar.
+func (a *App) DependencyOverride(original, replacement interface{}) error {
+	return a.di.Override(original, replacement)
 }
 
 // Handler retorna o http.Handler para interoperação com net/http.

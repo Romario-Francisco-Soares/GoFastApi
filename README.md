@@ -220,7 +220,7 @@ app.GET("/me", func(ctx *gofast.Context, svc *UserService) (any, error) {
 })
 ```
 
-Providers may return `T`, `(T, error)`, `(T, func())`, or `(T, func() error)`. Circular dependencies are detected. Request/transient cleanups run at the end of the request; singleton cleanups run when the application shuts down.
+Providers may return `T`, `(T, error)`, `(T, func())`, or `(T, func() error)`. Circular dependencies are detected. Request/transient cleanups run at the end of the request; singleton cleanups run when the application shuts down. `app.Provide` returns the registration error instead of hiding it; singleton providers cannot take `*gofast.Context` or resolve request-scoped dependencies. `DependencyOverride` returns an error and preserves the previous scope.
 
 ### 4. Responses and errors
 

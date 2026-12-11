@@ -33,6 +33,7 @@ type Context struct {
 	formCleanup     bool
 	diCacheMu       sync.Mutex
 	diCache         map[reflect.Type]any
+	logger          *slog.Logger
 }
 
 // NewContext cria um novo contexto de requisição.
@@ -245,7 +246,27 @@ func (c *Context) hasBackgroundTasks() bool {
 }
 
 func (c *Context) runBackgroundTasks() {
-	c.backgroundTasks.run(c.ctx, nil)
+	// Tarefas rodam inline (síncronas) após o flush da resposta, mas não devem
+	// ser canceladas quando o cliente desconecta ou o handler retorna.
+	c.backgroundTasks.run(context.WithoutCancel(c.ctx), c.logger)
+}
+
+// logError usa o logger configurado no app, com fallback para o default.
+func (c *Context) logError(msg string, args ...any) {
+	logger := c.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.Error(msg, args...)
+}
+
+// logWarn usa o logger configurado no app, com fallback para o default.
+func (c *Context) logWarn(msg string, args ...any) {
+	logger := c.logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	logger.Warn(msg, args...)
 }
 
 func (c *Context) getDICache(t reflect.Type) (any, bool) {

@@ -513,7 +513,7 @@ app.WebSocket("/ws", func(conn *gofast.WebSocketConn) error {
 
 ### 9. Background tasks
 
-In-process tasks, executed sequentially after the response is flushed.
+In-process tasks, executed **synchronously and sequentially** after the response is flushed. They keep the handler goroutine (and the concurrency slot) busy until they finish, so keep them short; the task context survives client disconnects and handler return (`context.WithoutCancel`), but it is not a durable queue. Task errors and panics are logged through the app logger.
 
 ```go
 app.POST("/emails", func(ctx *gofast.Context) (any, error) {
@@ -526,12 +526,15 @@ app.POST("/emails", func(ctx *gofast.Context) (any, error) {
 
 ### 10. Health checks
 
-`/health/live` and `/health/ready` with registered checkers.
+`/health/live` and `/health/ready` with registered checkers. Checks run in parallel with a 2s per-check timeout, and a panicking checker becomes an error instead of crashing the request. Building a handler (`Handler()`/`TestClient`) marks the app ready; `Run` does the same.
 
 ```go
 app.Health().RegisterChecker("database", func() error {
     return db.PingContext(context.Background())
 })
+
+// Optional: override the per-check timeout.
+results := app.Health().CheckWithTimeout(500 * time.Millisecond)
 ```
 
 ### 11. Production server (Uvicorn-like)

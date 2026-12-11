@@ -2,6 +2,7 @@ package gofast
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"sync"
 	"time"
@@ -67,8 +68,18 @@ func (h *HealthManager) IsLive() bool {
 	return h.live
 }
 
-// Check executa todos os health checks registrados.
+// defaultHealthCheckTimeout limita quanto /health/ready espera por checker.
+const defaultHealthCheckTimeout = 2 * time.Second
+
+// Check executa todos os health checks registrados com o timeout padrão.
 func (h *HealthManager) Check() map[string]error {
+	return h.CheckWithTimeout(defaultHealthCheckTimeout)
+}
+
+// CheckWithTimeout executa todos os checkers em paralelo. Cada checker tem seu
+// próprio limite de tempo e panics são convertidos em erro, então um componente
+// travado não bloqueia a resposta de readiness para sempre.
+func (h *HealthManager) CheckWithTimeout(timeout time.Duration) map[string]error {
 	h.mu.RLock()
 	checkers := make(map[string]HealthChecker, len(h.checkers))
 	for k, v := range h.checkers {
@@ -76,11 +87,51 @@ func (h *HealthManager) Check() map[string]error {
 	}
 	h.mu.RUnlock()
 
-	results := make(map[string]error)
+	type checkResult struct {
+		name string
+		err  error
+	}
+	done := make(chan checkResult, len(checkers))
 	for name, checker := range checkers {
-		results[name] = checker()
+		name, checker := name, checker
+		go func() {
+			done <- checkResult{name: name, err: runHealthChecker(checker, timeout)}
+		}()
+	}
+
+	results := make(map[string]error, len(checkers))
+	for range checkers {
+		result := <-done
+		results[result.name] = result.err
 	}
 	return results
+}
+
+func runHealthChecker(checker HealthChecker, timeout time.Duration) error {
+	done := make(chan error, 1)
+	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				done <- fmt.Errorf("health check panic: %v", recovered)
+			}
+		}()
+		if checker == nil {
+			done <- fmt.Errorf("health check is nil")
+			return
+		}
+		done <- checker()
+	}()
+	if timeout <= 0 {
+		return <-done
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-timer.C:
+		return fmt.Errorf("health check timed out after %s", timeout)
+	}
 }
 
 // HealthResponse representa a resposta de um health check.
@@ -192,5 +243,3 @@ func (h *HealthManager) ReadyHandler() http.HandlerFunc {
 		}
 	}
 }
-
-var _ = time.Second

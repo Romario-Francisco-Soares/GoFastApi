@@ -450,13 +450,18 @@ func (a *App) DependencyOverride(original, replacement interface{}) error {
 
 // Handler retorna o http.Handler para interoperação com net/http.
 // Middlewares globais são aplicados APENAS uma vez aqui pelo Router.
+// Um handler pronto para servir implica readiness, então o health manager é
+// marcado como ready (TestClient também se beneficia disso).
 func (a *App) Handler() http.Handler {
+	a.healthManager.SetReady(true)
 	return a.handlerWithLogger(slog.Default())
 }
 
 // handlerWithLogger monta o handler com recovery usando o logger fornecido.
 func (a *App) handlerWithLogger(logger *slog.Logger) http.Handler {
 	a.prepareRouter(a.router)
+	// Handlers, tarefas e erros de render usam o mesmo logger do servidor.
+	a.router.SetLogger(logger)
 	handler := a.router.Handler(a.middleware)
 	if a.instrumentationEnabled() {
 		handler = a.instrumentationMiddleware()(handler)

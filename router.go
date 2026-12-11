@@ -74,6 +74,7 @@ type Route struct {
 	di              *DIContainer
 	wsOptions       *WebSocketOptions
 	mountHandler    http.Handler // legado; mounts usam Router.mounts
+	logger          *slog.Logger
 }
 
 // routeNode é um nó da árvore de roteamento segmentada (trie).
@@ -301,6 +302,7 @@ type Router struct {
 	groupDeps       []Depends
 	subRouters      []*Router       // sub-routers criados via Group()
 	mergedSubRoutes map[*Router]int // quantidade de rotas já mescladas de cada sub-router
+	logger          *slog.Logger
 	mu              sync.RWMutex
 }
 
@@ -943,12 +945,36 @@ func (r *Router) mergeSubRouters() {
 	}
 }
 
+// SetLogger define o logger usado por handlers, tarefas e erros do router.
+// Deve ser chamado na montagem do handler, antes de servir requisições.
+func (r *Router) SetLogger(logger *slog.Logger) {
+	r.mu.Lock()
+	r.setLoggerLocked(logger)
+	r.mu.Unlock()
+}
+
+func (r *Router) setLoggerLocked(logger *slog.Logger) {
+	r.logger = logger
+	for _, route := range r.allRoutes {
+		route.logger = logger
+	}
+	for _, sub := range r.subRouters {
+		sub.setLoggerLocked(logger)
+	}
+}
+
 // Handler retorna o http.Handler para o router. A cadeia de middlewares de rota
 // já foi compilada em AddRoute/Include; middlewares globais são aplicados uma vez.
 func (r *Router) Handler(globalMiddleware []Middleware) http.Handler {
 	// Mesclar rotas de sub-routers (criados via Group()) nas estruturas de
 	// índice do router pai. Idempotente: chamadas repetidas não duplicam rotas.
 	r.mergeSubRouters()
+	// Rotas trazidas pelos sub-routers precisam receber o logger atual.
+	r.mu.Lock()
+	for _, route := range r.allRoutes {
+		route.logger = r.logger
+	}
+	r.mu.Unlock()
 
 	handler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		method, path := req.Method, req.URL.Path
@@ -1095,6 +1121,7 @@ func compileRouteHTTPHandler(route *Route) routeHTTPHandler {
 		ctx := NewContext(req.Context(), req, w)
 		ctx.di = route.di
 		ctx.params = params
+		ctx.logger = route.logger
 		defer func() {
 			// Commit/flush somente quando existirem tarefas pós-resposta. Para
 			// respostas comuns, preserva o buffering do net/http e Content-Length.
@@ -1134,7 +1161,7 @@ func compileRouteHTTPHandler(route *Route) routeHTTPHandler {
 			}
 			defer conn.Close()
 			if err := handler(conn); err != nil {
-				slog.Warn("GoFastAPI websocket handler failed", "error", err)
+				ctx.logWarn("GoFastAPI websocket handler failed", "error", err)
 			}
 			return
 		}
@@ -1170,7 +1197,7 @@ func compileRouteHTTPHandler(route *Route) routeHTTPHandler {
 		switch response := result.(type) {
 		case Response:
 			if err := response.Render(w); err != nil {
-				slog.Warn("GoFastAPI response render failed", "error", err)
+				ctx.logWarn("GoFastAPI response render failed", "error", err)
 			}
 		case SSEResponse:
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -1181,7 +1208,7 @@ func compileRouteHTTPHandler(route *Route) routeHTTPHandler {
 				flusher.Flush()
 			}
 			if err := response.Render(w); err != nil {
-				slog.Warn("GoFastAPI SSE failed", "error", err)
+				ctx.logWarn("GoFastAPI SSE failed", "error", err)
 			}
 		case StreamingResponse:
 			contentType := response.contentType
@@ -1194,14 +1221,14 @@ func compileRouteHTTPHandler(route *Route) routeHTTPHandler {
 				flusher.Flush()
 			}
 			if err := response.Render(w); err != nil {
-				slog.Warn("GoFastAPI stream failed", "error", err)
+				ctx.logWarn("GoFastAPI stream failed", "error", err)
 			}
 		default:
 			// Serializa direto no writer: evita alocar BaseResponse/JSONResponse
 			// para handlers que retornam dados brutos.
 			body, err := json.Marshal(result)
 			if err != nil {
-				slog.Warn("GoFastAPI JSON render failed", "error", err)
+				ctx.logWarn("GoFastAPI JSON render failed", "error", err)
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				w.WriteHeader(http.StatusInternalServerError)
 				_, _ = w.Write([]byte(`{"error":"failed to serialize response"}`))
@@ -1210,7 +1237,7 @@ func compileRouteHTTPHandler(route *Route) routeHTTPHandler {
 			w.Header().Set("Content-Type", MediaTypeJSON)
 			w.WriteHeader(route.StatusCode)
 			if _, err := w.Write(body); err != nil {
-				slog.Warn("GoFastAPI JSON render failed", "error", err)
+				ctx.logWarn("GoFastAPI JSON render failed", "error", err)
 			}
 		}
 	}
@@ -1259,7 +1286,7 @@ func renderRouteError(ctx *Context, w http.ResponseWriter, err error) {
 		return
 	}
 	// Não expor a causa interna ao cliente.
-	slog.Error("GoFastAPI handler error", "error", err, "path", ctx.Path())
+	ctx.logError("GoFastAPI handler error", "error", err, "path", ctx.Path())
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(http.StatusInternalServerError)
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": "error", "message": "internal server error"})

@@ -648,7 +648,7 @@ app.AddSecurityScheme("ApiKey", gofast.APIKeyScheme("X-API-Key", gofast.APIKeyHe
     })
     return gofast.OK(map[string]bool{"queued": true}), nil
 })</code></pre>
-      <p>As tarefas são em processo, executadas sequencialmente após o flush da resposta no ciclo de atendimento. Erros/panics são logados. Não existe persistência, retry durável ou distribuição; utilize uma fila externa para tarefas críticas.</p>
+      <p>As tarefas são em processo, executadas <strong>sincronamente e em sequência</strong> após o flush da resposta. Elas mantêm a goroutine do handler (e a vaga do <code>ConcurrencyLimit</code>) ocupada até terminar, então devem ser curtas. O contexto da tarefa sobrevive a desconexão do cliente e ao retorno do handler (<code>context.WithoutCancel</code>), mas não é uma fila durável. Erros/panics são logados no logger configurado no app; não existe persistência, retry durável ou distribuição. Utilize uma fila externa para tarefas críticas.</p>
     </section>
 
     <section id="health">
@@ -662,7 +662,7 @@ app.OnStart(func(ctx context.Context) error {
     app.Health().SetReady(true)
     return nil
 })</code></pre>
-      <p><code>/health/live</code> verifica liveness; <code>/health/ready</code> consulta readiness e checkers registrados. Checkers externos devem ser rápidos e aplicar seus próprios timeouts.</p>
+      <p><code>/health/live</code> verifica liveness; <code>/health/ready</code> consulta readiness e checkers registrados. Os checkers rodam em paralelo com timeout padrão de 2s por checker (<code>CheckWithTimeout</code> permite outro valor), panics viram erro isolado e um componente travado não bloqueia a resposta. Montar o handler (<code>Handler()</code>/<code>TestClient</code>) marca a aplicação como ready; <code>Run</code> faz o mesmo.</p>
     </section>
 
     <section id="server">

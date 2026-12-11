@@ -7,7 +7,10 @@ import (
 )
 
 // BackgroundTask representa uma tarefa executada depois que a resposta HTTP
-// foi escrita. Tarefas são in-process e não oferecem persistência durável.
+// foi escrita. Tarefas são in-process, rodam de forma síncrona e sequencial no
+// ciclo da requisição e não oferecem persistência durável. O contexto recebido
+// não é cancelado quando o cliente desconecta, mas a tarefa ainda ocupa a
+// goroutine do handler até terminar.
 type BackgroundTask func(context.Context) error
 
 // BackgroundTasks acumula tarefas associadas a uma única requisição.

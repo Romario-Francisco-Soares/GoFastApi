@@ -145,6 +145,7 @@ app.Mount("/static", gofast.NewStaticFiles("./public"))
 
 - Static routes: O(1) lookup via a map.
 - Dynamic routes: O(M) per-segment lookup through a trie — no linear regex scans.
+- Registering the same method + path pattern twice panics at startup; parameter names do not matter (`/users/{id}` and `/users/{name}` conflict), and user routes cannot shadow built-ins such as `/docs` or `/health/ready`. Repeating `Include` with the same router is idempotent.
 - `{id}` captures a single segment; `{filepath:path}` captures the rest (including slashes).
 - `OPTIONS` is answered automatically (`204` + `Allow`) for existing paths without an explicit `OPTIONS` route; an explicit route wins.
 - Per-route middleware is pre-compiled at registration time.

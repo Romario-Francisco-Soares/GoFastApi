@@ -240,10 +240,59 @@ func routeKey(method, path string) staticRouteKey {
 	return staticRouteKey{method: method, path: path}
 }
 
+// normalizeRoutePattern colapsa nomes de parâmetro para que /users/{id} e
+// /users/{name:int} sejam reconhecidos como o mesmo padrão de rota.
+func normalizeRoutePattern(path string) string {
+	if !strings.Contains(path, "{") {
+		return path
+	}
+	parts := strings.Split(path, "/")
+	for i, part := range parts {
+		if strings.HasPrefix(part, "{") && strings.HasSuffix(part, "}") {
+			parts[i] = "{}"
+		}
+	}
+	return strings.Join(parts, "/")
+}
+
+// registerRoute insere a rota nos índices. Retorna a rota já registrada com o
+// mesmo método e padrão normalizado (conflito), ou nil quando inseriu.
+func (r *Router) registerRoute(route *Route) *Route {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.registerRouteLocked(route)
+}
+
+func (r *Router) registerRouteLocked(route *Route) *Route {
+	key := routeKey(route.Method, normalizeRoutePattern(route.Path))
+	if existing := r.routeKeys[key]; existing != nil {
+		return existing
+	}
+	r.routeKeys[key] = route
+	r.routesByMethod[route.Method] = append(r.routesByMethod[route.Method], route)
+	if len(route.PathParams) == 0 {
+		r.staticRoutes[routeKey(route.Method, route.Path)] = route
+	} else {
+		trie, ok := r.routeTries[route.Method]
+		if !ok {
+			trie = newRouteTrie()
+			r.routeTries[route.Method] = trie
+		}
+		trie.insert(route.Path, route.PathParams, route)
+	}
+	r.allRoutes = append(r.allRoutes, route)
+	return nil
+}
+
+func panicDuplicateRoute(method, path string, existing *Route) {
+	panic(fmt.Sprintf("gofast: duplicate route %s %s conflicts with %s %s", method, path, existing.Method, existing.Path))
+}
+
 type Router struct {
 	routesByMethod  map[string][]*Route
 	staticRoutes    map[staticRouteKey]*Route
 	routeTries      map[string]*routeTrie // trie de rotas dinâmicas por método
+	routeKeys       map[staticRouteKey]*Route
 	mounts          []mountedHandler
 	allRoutes       []*Route
 	middleware      []Middleware
@@ -261,6 +310,7 @@ func NewRouter() *Router {
 		routesByMethod: make(map[string][]*Route),
 		staticRoutes:   make(map[staticRouteKey]*Route),
 		routeTries:     make(map[string]*routeTrie),
+		routeKeys:      make(map[staticRouteKey]*Route),
 	}
 }
 
@@ -324,6 +374,8 @@ func (r *Router) DELETE(path string, handler any, opts ...any) {
 
 // AddRoute registra uma rota e compila seu HandlerPlan.
 // Reflexão ocorre APENAS aqui (no startup), nunca no hot path.
+// Um método + padrão já registrado causa panic no startup; compare apenas os
+// nomes de parâmetro ({id} e {name} são o mesmo padrão).
 func (r *Router) AddRoute(method, path string, handler any, opts ...any) {
 	if r.prefix != "" {
 		path = strings.TrimSuffix(r.prefix, "/") + "/" + strings.TrimPrefix(path, "/")
@@ -398,26 +450,11 @@ func (r *Router) AddRoute(method, path string, handler any, opts ...any) {
 	route.Plan = compileHandler(handler, route)
 	route.compiledHandler = compileRouteHTTPHandler(route)
 
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	// Indexar por método (mantido para OpenAPI e listagem)
-	r.routesByMethod[method] = append(r.routesByMethod[method], route)
-
-	// Indexar rotas estáticas (sem parâmetros) para busca O(1)
-	if len(paramNames) == 0 {
-		r.staticRoutes[routeKey(method, path)] = route
-	} else {
-		// Indexar rotas dinâmicas na árvore de segmentos para busca O(M)
-		trie, ok := r.routeTries[method]
-		if !ok {
-			trie = newRouteTrie()
-			r.routeTries[method] = trie
-		}
-		trie.insert(path, paramNames, route)
+	// Duplicatas são erro de programação: falham no startup em vez de deixar
+	// a última rota sobrescrever silenciosamente a primeira.
+	if existing := r.registerRoute(route); existing != nil {
+		panicDuplicateRoute(method, path, existing)
 	}
-
-	r.allRoutes = append(r.allRoutes, route)
 }
 
 // compileHandler inspeciona a assinatura do handler uma vez e produz um
@@ -898,17 +935,8 @@ func (r *Router) mergeSubRouters() {
 		sub.mu.RUnlock()
 
 		for _, route := range routes {
-			r.allRoutes = append(r.allRoutes, route)
-			r.routesByMethod[route.Method] = append(r.routesByMethod[route.Method], route)
-			if len(route.PathParams) == 0 {
-				r.staticRoutes[routeKey(route.Method, route.Path)] = route
-			} else {
-				trie, ok := r.routeTries[route.Method]
-				if !ok {
-					trie = newRouteTrie()
-					r.routeTries[route.Method] = trie
-				}
-				trie.insert(route.Path, route.PathParams, route)
+			if existing := r.registerRouteLocked(route); existing != nil {
+				panicDuplicateRoute(route.Method, route.Path, existing)
 			}
 		}
 		r.mergedSubRoutes[sub] = total
@@ -1356,20 +1384,9 @@ func (r *Router) Include(router *Router, opts ...IncludeOption) {
 			newRoute.Tags = append(append([]string(nil), route.Tags...), opt.Tags...)
 			newRoute.Dependencies = append(append([]Depends(nil), route.Dependencies...), opt.Dependencies...)
 			newRoute.compiledHandler = compileRouteHTTPHandler(&newRoute)
-			r.mu.Lock()
-			r.routesByMethod[newRoute.Method] = append(r.routesByMethod[newRoute.Method], &newRoute)
-			if len(newRoute.PathParams) == 0 {
-				r.staticRoutes[routeKey(newRoute.Method, newRoute.Path)] = &newRoute
-			} else {
-				trie := r.routeTries[newRoute.Method]
-				if trie == nil {
-					trie = newRouteTrie()
-					r.routeTries[newRoute.Method] = trie
-				}
-				trie.insert(newRoute.Path, newRoute.PathParams, &newRoute)
-			}
-			r.allRoutes = append(r.allRoutes, &newRoute)
-			r.mu.Unlock()
+			// Include é idempotente: rotas já presentes são ignoradas em vez de
+			// duplicadas ou sobrescritas.
+			_ = r.registerRoute(&newRoute)
 		}
 	}
 }

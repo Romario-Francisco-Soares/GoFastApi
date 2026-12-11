@@ -269,6 +269,7 @@ app.Mount("/static", gofast.NewStaticFiles("./public"))</code></pre>
       <ul>
         <li>Rotas estáticas usam índice por método/caminho.</li>
         <li>Rotas dinâmicas usam trie de segmentos para busca O(M) por segmento — sem varredura linear com regex.</li>
+        <li>Registrar o mesmo método + padrão duas vezes causa panic no startup; nomes de parâmetro não importam (<code>/users/{id}</code> e <code>/users/{name}</code> conflitam) e rotas do usuário não podem sobrescrever internas como <code>/docs</code> ou <code>/health/ready</code>. Repetir <code>Include</code> com o mesmo router é idempotente.</li>
         <li><code>{id}</code> captura segmento único; <code>{filepath:path}</code> captura o restante (incluindo barras).</li>
         <li>GET responde HEAD com o corpo suprimido.</li>
         <li>405/Allow é gerado quando caminho existe, mas o método não.</li>

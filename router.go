@@ -566,10 +566,15 @@ func compileTypedStructHandler(handler any) HandlerFunc {
 	if valueType.Kind() != reflect.Struct {
 		return nil
 	}
+	bodyPlan := compileBodyValidationPlan(valueType)
 	return func(ctx *Context) (any, error) {
 		value := reflect.New(valueType)
-		if err := ctx.JSON(value.Interface()); err != nil {
+		raw, err := decodeJSONBody(ctx, value.Interface())
+		if err != nil {
 			return nil, newBodyValidationError(err)
+		}
+		if err := bodyPlan.validate(raw, value.Elem()); err != nil {
+			return nil, err
 		}
 		if validator, ok := value.Interface().(interface{ Validate() error }); ok {
 			if err := validator.Validate(); err != nil {
@@ -657,6 +662,7 @@ func compileDynamicHandler(handler any, route *Route) HandlerFunc {
 		dependency bool
 		params     *paramStructPlan
 		body       bool
+		bodyPlan   *bodyValidationPlan
 		baseType   reflect.Type
 		pointer    bool
 		scalarName string
@@ -700,7 +706,7 @@ func compileDynamicHandler(handler any, route *Route) HandlerFunc {
 				unsupported = "only one request body parameter is supported"
 				break
 			}
-			argsPlan[i] = dynamicArg{body: true, baseType: baseType, pointer: pointer}
+			argsPlan[i] = dynamicArg{body: true, baseType: baseType, pointer: pointer, bodyPlan: compileBodyValidationPlan(baseType)}
 			bodySeen = true
 			continue
 		}
@@ -756,8 +762,12 @@ func compileDynamicHandler(handler any, route *Route) HandlerFunc {
 				}
 			case arg.body:
 				value := reflect.New(arg.baseType)
-				if err := ctx.JSON(value.Interface()); err != nil {
+				raw, err := decodeJSONBody(ctx, value.Interface())
+				if err != nil {
 					return nil, newBodyValidationError(err)
+				}
+				if err := arg.bodyPlan.validate(raw, value.Elem()); err != nil {
+					return nil, err
 				}
 				if validator, ok := value.Interface().(interface{ Validate() error }); ok {
 					if err := validator.Validate(); err != nil {

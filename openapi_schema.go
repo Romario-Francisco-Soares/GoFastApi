@@ -197,6 +197,9 @@ func jsonFieldRequired(field reflect.StructField, options []string) bool {
 			return false
 		}
 	}
+	if raw, ok := field.Tag.Lookup("required"); ok {
+		return parseBoolTag(raw)
+	}
 	if field.Type.Kind() == reflect.Ptr {
 		return false
 	}
@@ -229,22 +232,22 @@ func applyFieldSchemaTags(schema map[string]any, tag reflect.StructTag) {
 			schema["enum"] = values
 		}
 	}
-	if v := tag.Get("minimum"); v != "" {
+	if v := firstTag(tag, "min", "minimum"); v != "" {
 		if f, err := strconv.ParseFloat(v, 64); err == nil {
 			schema["minimum"] = f
 		}
 	}
-	if v := tag.Get("maximum"); v != "" {
+	if v := firstTag(tag, "max", "maximum"); v != "" {
 		if f, err := strconv.ParseFloat(v, 64); err == nil {
 			schema["maximum"] = f
 		}
 	}
-	if v := tag.Get("minlength"); v != "" {
+	if v := firstTag(tag, "minlength", "minLength"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			schema["minLength"] = n
 		}
 	}
-	if v := tag.Get("maxlength"); v != "" {
+	if v := firstTag(tag, "maxlength", "maxLength"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			schema["maxLength"] = n
 		}

@@ -190,7 +190,18 @@ app.POST("/upload", func(ctx *gofast.Context, input UploadRequest) (any, error) 
 })
 ```
 
-Supported tags: `default`, `required`, `enum`, `min`/`minimum`, `max`/`maximum`, `minlength`, `maxlength`, `doc`/`description`. Query slices accept repeated values (`?tag=a&tag=b`) or a comma-separated value. Missing required/invalid values return `422` with FastAPI-style `{"detail": [...]}`. A pointer field is optional; a struct body must decode successfully or the request fails with `422`.
+The same tags validate JSON bodies. Non-pointer fields are required by default; mark optional fields with `required:"false"` or make them pointers.
+
+```go
+type CreateItem struct {
+    Name   string   `json:"name" required:"true" minlength:"3" maxlength:"80"`
+    Qty    int      `json:"qty" minimum:"1" maximum:"100"`
+    Status string   `json:"status" required:"false" enum:"draft,published"`
+    Tags   []string `json:"tags" required:"false" maxlength:"5"`
+}
+```
+
+Supported tags: `default`, `required`, `enum`, `min`/`minimum`, `max`/`maximum`, `minlength`, `maxlength`, `doc`/`description`. Query slices accept repeated values (`?tag=a&tag=b`) or a comma-separated value. Missing required/invalid values return `422` with FastAPI-style `{"detail": [...]}`; JSON bodies use the same rules recursively for nested structs, slices and maps, and a body that is not valid JSON also fails with `422`. A malformed body is never echoed back in the error.
 
 Forms use `application/x-www-form-urlencoded` or `multipart/form-data`. `file` fields accept `UploadFile`, `*UploadFile`, `[]UploadFile` and `[]*UploadFile`; files are closed automatically at the end of the request and multipart temporary files are removed. OpenAPI emits a `requestBody` with `format: binary` for uploads. Non-pointer slices are required by default; set `required:"false"` to make them optional.
 

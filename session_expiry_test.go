@@ -9,7 +9,7 @@ import (
 
 func TestSessionExpiresServerSide(t *testing.T) {
 	cfg := SessionConfig{
-		Secret:     "this-is-a-long-test-secret-123",
+		Secret:     "this-is-a-long-test-secret-123-456",
 		CookieName: "sid",
 		MaxAge:     40 * time.Millisecond,
 		HTTPOnly:   true,
@@ -21,7 +21,9 @@ func TestSessionExpiresServerSide(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.Set("user", "alice")
+	if err := s.Set("user", "alice"); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.saveCookie(); err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +34,7 @@ func TestSessionExpiresServerSide(t *testing.T) {
 	}
 	cookie := cookies[0]
 
-	// Ainda dentro da validade: a sessão é restaurada.
+	// Ainda dentro da validade: a sessÃ£o Ã© restaurada.
 	req2 := httptest.NewRequest(http.MethodGet, "/", nil)
 	req2.AddCookie(cookie)
 	s2, err := newCookieSession(req2, httptest.NewRecorder(), cfg)
@@ -58,7 +60,7 @@ func TestSessionExpiresServerSide(t *testing.T) {
 
 func TestSessionRoundTripWithIssuedAt(t *testing.T) {
 	cfg := SessionConfig{
-		Secret:     "this-is-a-long-test-secret-123",
+		Secret:     "this-is-a-long-test-secret-123-456",
 		CookieName: "sid",
 		MaxAge:     time.Hour,
 	}

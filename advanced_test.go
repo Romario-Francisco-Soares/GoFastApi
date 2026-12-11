@@ -54,9 +54,11 @@ func TestBackgroundTaskRunsAfterResponse(t *testing.T) {
 
 func TestEncryptedCookieSessionPersistsBetweenRequests(t *testing.T) {
 	app := New()
-	app.Use(SessionMiddleware(SessionConfig{Secret: "this-is-a-long-test-secret-123", CookieName: "sid", HTTPOnly: true, Secure: false, MaxAge: time.Hour}))
+	app.Use(SessionMiddleware(SessionConfig{Secret: "this-is-a-long-test-secret-123-456", CookieName: "sid", HTTPOnly: true, Secure: false, MaxAge: time.Hour}))
 	app.GET("/login", func(ctx *Context) (any, error) {
-		ctx.Session().Set("user", "alice")
+		if err := ctx.Session().Set("user", "alice"); err != nil {
+			return nil, err
+		}
 		return OK(map[string]string{"status": "ok"}), nil
 	})
 	app.GET("/profile", func(ctx *Context) (any, error) {
@@ -82,19 +84,14 @@ func TestEncryptedCookieSessionPersistsBetweenRequests(t *testing.T) {
 	}
 }
 
-func TestSessionRejectsShortSecret(t *testing.T) {
+func TestSessionRejectsShortSecretAtStartup(t *testing.T) {
+	defer func() {
+		if recover() == nil {
+			t.Fatal("expected SessionMiddleware to panic on a short secret")
+		}
+	}()
 	app := New()
 	app.Use(SessionMiddleware(SessionConfig{Secret: "short"}))
-	client := NewTestClient(app)
-	defer client.Close()
-	resp, err := client.Get("/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusInternalServerError {
-		t.Fatalf("status=%d", resp.StatusCode)
-	}
 }
 
 func TestHTTPBearerAndPrincipal(t *testing.T) {

@@ -284,7 +284,7 @@ api.Use(gofast.ConcurrencyLimit(4)) // independent concurrency budget for the gr
 AES-GCM session cookie, APIKey (header/query/cookie), HTTPBearer, HTTPBasic, OAuth2Bearer, JWTAuth and OAuth2PasswordBearer. Authenticated user data is available at `ctx.Principal()`; validated JWT claims are available at `ctx.JWTClaims()`. Sessions carry a server-side `iat`, so expiry is enforced by the server even if a client keeps an old cookie.
 
 ```go
-app.Use(gofast.SessionMiddleware(gofast.SessionConfig{
+app.Use(gofast.SessionMiddleware(gofast.SessionConfig{ // panics if Secret < 32 bytes
     Secret:   os.Getenv("SESSION_SECRET"),
     CookieName: "session",
     HTTPOnly: true,
@@ -292,10 +292,19 @@ app.Use(gofast.SessionMiddleware(gofast.SessionConfig{
     SameSite: http.SameSiteLaxMode,
 }))
 
+app.GET("/login", func(ctx *gofast.Context) (any, error) {
+    if err := ctx.Session().Set("user_id", 42); err != nil {
+        return nil, err // cookie not written; session stays dirty for Save()
+    }
+    return gofast.OK(nil), nil
+})
+
 app.Use(gofast.HTTPBearer(gofast.BearerConfig{
     Secret: "test-token",
 }))
 ```
+
+`MaxAge` negative uses the 24h default; `MaxAge == 0` requests a browser-session cookie (no `Max-Age`/`Expires`) while the server still enforces a 24h absolute lifetime. `Session.Set` and `Session.Delete` return an error when the cookie cannot be written (for example, payload above 3.8 KB); the session remains dirty so a later `Save()` can retry.
 
 JWT is dependency-free and supports HS256/384/512 and RS256/384/512, including signature, `exp`, `nbf`, `iss` and `aud` validation, scopes and extra claims. Use `SignJWT`/`ParseJWT` to issue and validate tokens, and `ParseRSAPrivateKeyPEM`/`ParseRSAPublicKeyPEM` for RSA keys.
 

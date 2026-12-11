@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Context é o wrapper de requisição do GoFastAPI, equivalente ao Request do FastAPI.
@@ -518,6 +519,7 @@ type Session struct {
 	issuedAt int64 // unix milliseconds; 0 = ainda não persistida
 	cfg      SessionConfig
 	key      []byte
+	ttl      time.Duration // validade absoluta aplicada pelo servidor
 }
 
 // NewSession cria uma nova sessão.
@@ -549,22 +551,25 @@ func (s *Session) GetString(key, def string) string {
 	return def
 }
 
-// Set define um valor na sessão.
-func (s *Session) Set(key string, value any) {
+// Set define um valor na sessão e persiste o cookie. Um erro indica que a
+// alteração ficou apenas em memória e não foi enviada ao cliente; nesse caso a
+// sessão continua marcada como pendente para uma nova tentativa em Save.
+func (s *Session) Set(key string, value any) error {
 	s.mu.Lock()
 	s.data[key] = value
 	s.dirty = true
 	s.mu.Unlock()
-	_ = s.Save()
+	return s.Save()
 }
 
-// Delete remove um valor da sessão.
-func (s *Session) Delete(key string) {
+// Delete remove um valor da sessão e persiste o cookie. Ver Set para a
+// semântica de erro.
+func (s *Session) Delete(key string) error {
 	s.mu.Lock()
 	delete(s.data, key)
 	s.dirty = true
 	s.mu.Unlock()
-	_ = s.Save()
+	return s.Save()
 }
 
 // Save salva a sessão (deve ser chamado antes de escrever a resposta).

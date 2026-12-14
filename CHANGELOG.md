@@ -9,6 +9,67 @@ menores; mudanças incompatíveis serão sempre destacadas aqui.
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-14
+
+Release de correções de contrato e hardening, sem novas dependências. As
+mudanças abaixo cobrem os achados da auditoria interna e são compatíveis com a
+série `0.3.x`, exceto onde indicado como **breaking**.
+
+### Adicionado
+
+- Validação de corpo JSON por padrão a partir das tags de validação da struct de
+  entrada; erros retornam `ValidationError` com campos e mensagens, e o schema
+  OpenAPI passa a marcar como obrigatório apenas o que não tem `required:"false"`.
+- `App.HandlerWithConfig(cfg)` monta o mesmo stack automático de `App.Run`
+  (access log, proxy, trusted host, limites, headers e recovery) sem abrir
+  listener, permitindo testes com paridade de produção sem usar `httptest`.
+- `TestClient` ganha `PutJSON`, `PatchJSON`, `Delete` e `JSON(method, path, body)`.
+
+### Corrigido
+
+- `Session.Set`/`Session.Delete` agora retornam `error` e preservam o estado
+  `dirty` quando a persistência falha, em vez de engolir o erro silenciosamente.
+- Rotas duplicadas (incluindo colisão com rotas embutidas e parâmetros
+  normalizados equivalentes) causam panic no startup, evitando handlers
+  sobrescritos em silêncio.
+- `Include` de grupo tornou-se idempotente: incluir o mesmo grupo duas vezes não
+  duplica rotas nem entra em panic indevido.
+- DI rejeita `*gofast.Context` em escopos `Singleton`; `Provide`/`Override`
+  retornam `error`, e `Override` preserva o escopo registrado anteriormente.
+- Health checks: checkers executam em paralelo com timeout padrão de 2s
+  (`CheckWithTimeout` permite outro valor), panic em um checker vira erro
+  isolado e um componente travado não bloqueia os demais.
+- Background tasks usam `context.WithoutCancel`, preservando valores do request
+  sem depender do cancelamento do handler; logs de handlers e tarefas passam a
+  usar o logger configurado no app.
+- `TestClient`/`Handler()` marcam o app como pronto, evitando 503 espúrio em
+  `/health/ready` nos testes.
+- `AccessLog` mascara valores sensíveis na query (`token`, `api_key`,
+  `password`, `secret`, `code`, …) e grava em stderr por padrão em vez de
+  descartar a saída.
+- `HTTPError` com `Details` nil omite o campo `details` no JSON de resposta.
+- `Context.SetStatus` ignora chamadas depois que o cabeçalho já foi escrito,
+  eliminando o `superfluous WriteHeader` do `net/http`.
+- `RateLimitWithStoreConfig` causa panic quando `Store` é nil, a menos que
+  `AllowNilStore: true` seja explícito; evita rate limit global acidental quando
+  o store não é injetado.
+
+### Segurança
+
+- Segredo de sessão exige no mínimo 32 bytes, com panic no startup, e
+  `SessionConfig.MaxAge` foi documentado (`< 0` usa 24h; `0` vira cookie de
+  sessão com validade absoluta de 24h no servidor).
+
+### Alterado
+
+- **Breaking:** `Session.Set` e `Session.Delete` passaram a retornar `error`;
+  chamadas que ignoravam o retorno continuam compilando, mas o código deve
+  tratar a falha. Segredos de sessão com menos de 32 bytes agora falham no
+  startup em vez de apenas logar.
+- **Breaking:** `Provider.Provide`/`Override` retornam `error`; `Override`
+  mantém o escopo anterior. Consumidores que ignoravam o retorno continuam
+  compilando.
+
 ## [0.3.0] - 2026-12-10
 
 ### Adicionado
@@ -247,7 +308,8 @@ Primeira release pública.
 - `NewTestClient` com cookies, formulários, multipart e requisições cruas.
 - Suíte de testes, fuzz targets e documentação técnica em `docs/index.html`.
 
-[Unreleased]: https://github.com/Romario-Francisco-Soares/GoFastApi/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Romario-Francisco-Soares/GoFastApi/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/Romario-Francisco-Soares/GoFastApi/releases/tag/v0.3.1
 [0.3.0]: https://github.com/Romario-Francisco-Soares/GoFastApi/releases/tag/v0.3.0
 [0.2.2]: https://github.com/Romario-Francisco-Soares/GoFastApi/releases/tag/v0.2.2
 [0.2.1]: https://github.com/Romario-Francisco-Soares/GoFastApi/releases/tag/v0.2.1

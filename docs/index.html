@@ -301,7 +301,7 @@ app.Mount("/static", gofast.NewStaticFiles("./public"))</code></pre>
         <tr><td><code>FormFile(key)</code></td><td>Retorna um arquivo enviado via multipart/form-data.</td></tr>
         <tr><td><code>RemoteAddr()</code></td><td>Retorna o endereço IP remoto.</td></tr>
         <tr><td><code>SetHeader(k, v)</code></td><td>Define um cabeçalho de resposta (lazy allocation).</td></tr>
-        <tr><td><code>SetStatus(code)</code></td><td>Define o código de status da resposta.</td></tr>
+        <tr><td><code>SetStatus(code)</code></td><td>Define o código de status da resposta; chamadas após o commit do cabeçalho são ignoradas.</td></tr>
         <tr><td><code>Write(data)</code> / <code>WriteString(s)</code></td><td>Escreve dados na resposta.</td></tr>
       </tbody></table>
       <pre><button class="copy">Copiar</button><code>type CreateItem struct {
@@ -426,7 +426,8 @@ app.Use(gofast.CORS(gofast.CORSConfig{
 app.Use(gofast.Compression())
 app.Use(gofast.Timeout(10 * time.Second))</code></pre>
       <p><code>Timeout</code> bufferiza respostas normais para devolver <code>503</code> JSON quando o prazo expira, mas não intercepta SSE (<code>Accept: text/event-stream</code>) nem upgrade de WebSocket, para que <code>http.Flusher</code>/<code>http.Hijacker</code> continuem disponíveis. <code>MaxConnections</code> limita requisições em andamento (incluindo handlers WebSocket ativos); para limitar conexões reais do servidor, use <code>ServerConfig.MaxConnections</code>.</p>
-      <p><code>RateLimit</code> é um token bucket por processo. Para múltiplos workers/réplicas, <code>RateLimitWithStore</code> mantém o contador em um backend <code>sharedstate</code>, aplicando uma janela fixa por cliente. Por padrão falha aberto quando o store está indisponível; use <code>FailClosed: true</code> para rejeitar.</p>
+      <p><code>RateLimit</code> é um token bucket por processo. Para múltiplos workers/réplicas, <code>RateLimitWithStore</code> mantém o contador em um backend <code>sharedstate</code>, aplicando uma janela fixa por cliente. Por padrão falha aberto quando o store está indisponível; use <code>FailClosed: true</code> para rejeitar. Um <code>Store</code> nil causa panic na construção, a menos que <code>AllowNilStore: true</code> seja explícito. A chave padrão é <code>RemoteAddr</code>; atrás de proxy, configure <code>ProxyHeaders</code>/<code>TrustedProxies</code> para que o middleware <code>Proxy</code> reescreva o endereço do cliente.</p>
+      <p><code>AccessLog</code> mascara valores sensíveis na query (<code>token</code>, <code>api_key</code>, <code>password</code>, <code>secret</code>, <code>code</code>, …) e grava em stderr quando nenhum logger/writer é configurado.</p>
       <pre><button class="copy">Copiar</button><code>store, err := sharedstate.NewRedisStore(sharedstate.RedisConfig{Addr: "redis:6379"})
 if err != nil {
     log.Fatal(err)
@@ -723,7 +724,7 @@ if err := app.Run(cfg); err != nil {
 
     <section id="testing">
       <h2>Testes e benchmarks</h2>
-      <p><code>NewTestClient(app)</code> cria um <code>httptest.Server</code> real em loopback, mantém cookies e oferece <code>Get</code>, <code>PostJSON</code>, <code>PostForm</code>, <code>PostMultipart</code>, <code>PostMultipartFiles</code>, <code>NewRequest</code> e <code>Do</code>. Também inclui <code>WebSocket</code> (frames text/binary/JSON, subprotocolos e close) e <code>SSE</code> (leitor de eventos com <code>Next</code>), ambos falando o protocolo real contra o servidor de teste.</p>
+      <p><code>NewTestClient(app)</code> cria um <code>httptest.Server</code> real em loopback, mantém cookies e oferece <code>Get</code>, <code>PostJSON</code>, <code>PutJSON</code>, <code>PatchJSON</code>, <code>Delete</code>, <code>JSON(method, path, body)</code>, <code>PostForm</code>, <code>PostMultipart</code>, <code>PostMultipartFiles</code>, <code>NewRequest</code> e <code>Do</code>. Também inclui <code>WebSocket</code> (frames text/binary/JSON, subprotocolos e close) e <code>SSE</code> (leitor de eventos com <code>Next</code>), ambos falando o protocolo real contra o servidor de teste. <code>TestClient</code> usa <code>Handler()</code>; para exercitar as camadas automáticas de <code>ServerConfig</code>, use <code>app.HandlerWithConfig(cfg)</code>.</p>
       <pre><button class="copy">Copiar</button><code>client := gofast.NewTestClient(app)
 defer client.Close()
 

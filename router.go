@@ -1275,7 +1275,11 @@ func renderRouteError(ctx *Context, w http.ResponseWriter, err error) {
 		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(httpErr.Status)
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "error", "code": httpErr.Code, "message": httpErr.Message, "details": httpErr.Details})
+		payload := map[string]any{"status": "error", "code": httpErr.Code, "message": httpErr.Message}
+		if httpErr.Details != nil {
+			payload["details"] = httpErr.Details
+		}
+		_ = json.NewEncoder(w).Encode(payload)
 		return
 	}
 	var validationErr *ValidationError

@@ -16,9 +16,13 @@ type SharedRateLimitConfig struct {
 	// Rate segue o formato de RateLimit: "<count>/<period>", por exemplo
 	// "100/minute" ou "10000/day".
 	Rate string
-	// Store guarda os contadores. Obrigatório para compartilhar estado; quando
-	// nil o middleware apenas encaminha as requisições.
+	// Store guarda os contadores. Obrigatório; um Store nil causa panic na
+	// construção, a menos que AllowNilStore seja true (aí o middleware apenas
+	// encaminha as requisições).
 	Store sharedstate.Store
+	// AllowNilStore permite construir o middleware sem Store. Use apenas quando
+	// a ausência do store for intencional; o padrão falha no startup.
+	AllowNilStore bool
 	// Prefix isola as chaves no store (padrão "gofast:ratelimit:").
 	Prefix string
 	// Scope identifica a rota ou grupo e isola o orçamento. Middlewares
@@ -53,6 +57,9 @@ func RateLimitRoute(rate string, store sharedstate.Store, scope string) Middlewa
 
 // RateLimitWithStoreConfig cria o middleware a partir da configuração completa.
 func RateLimitWithStoreConfig(cfg SharedRateLimitConfig) Middleware {
+	if cfg.Store == nil && !cfg.AllowNilStore {
+		panic("gofast: RateLimitWithStoreConfig requires a Store; set AllowNilStore to opt into the old forward-only behavior")
+	}
 	limit, window, err := parseRateLimit(cfg.Rate)
 	if err != nil {
 		slog.Warn("GoFastAPI: invalid shared rate limit; using 60/minute", "rate", cfg.Rate, "error", err)

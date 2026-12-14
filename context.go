@@ -34,6 +34,8 @@ type Context struct {
 	diCacheMu       sync.Mutex
 	diCache         map[reflect.Type]any
 	logger          *slog.Logger
+	headerMu        sync.Mutex
+	wroteHeader     bool
 }
 
 // NewContext cria um novo contexto de requisição.
@@ -474,19 +476,38 @@ func (c *Context) SetHeader(key, value string) {
 	c.w.Header().Set(key, value)
 }
 
-// SetStatus define o código de status da resposta.
+// SetStatus define o código de status da resposta. Chamadas depois que o
+// cabeçalho já foi escrito (por SetStatus ou Write) são ignoradas, evitando
+// o "superfluous WriteHeader" do net/http.
 func (c *Context) SetStatus(code int) {
+	if !c.markHeaderWritten() {
+		return
+	}
 	c.w.WriteHeader(code)
 }
 
 // Write escreve dados na resposta.
 func (c *Context) Write(data []byte) (int, error) {
+	c.markHeaderWritten()
 	return c.w.Write(data)
 }
 
 // WriteString escreve uma string na resposta.
 func (c *Context) WriteString(s string) (int, error) {
+	c.markHeaderWritten()
 	return c.w.Write([]byte(s))
+}
+
+// markHeaderWritten marca o primeiro commit do cabeçalho e informa se a
+// chamada atual é a primeira.
+func (c *Context) markHeaderWritten() bool {
+	c.headerMu.Lock()
+	defer c.headerMu.Unlock()
+	if c.wroteHeader {
+		return false
+	}
+	c.wroteHeader = true
+	return true
 }
 
 // UploadFile representa um arquivo enviado via multipart.

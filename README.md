@@ -228,7 +228,7 @@ Available types: `OK`, `Created`, `NewJSONResponse`, `NewTextResponse`, `NewHTML
 
 Declare typed response schemas for OpenAPI with `gofast.ResponseModel(T{})` (success status), `gofast.ResponseFor(status, T{})` (a specific status) or `gofast.ResponseModels(map[int]any{...})` (several statuses). The JSON Schema is generated from the Go type.
 
-Errors can be handled with `HTTPError`, `ValidationError`, and `app.OnError(typeOrPredicate, handler)`.
+Errors can be handled with `HTTPError`, `ValidationError`, and `app.OnError(typeOrPredicate, handler)`. An `HTTPError` with nil `Details` omits the `details` field from the JSON body.
 
 ### 5. Middleware
 
@@ -260,7 +260,9 @@ if err != nil {
 app.Use(gofast.RateLimitWithStore("100/minute", store))
 ```
 
-Responses include `X-RateLimit-Limit`/`X-RateLimit-Remaining`, and blocked requests include `Retry-After`. Use `RateLimitWithStoreConfig` to customize the key function, prefix, logger or failure mode.
+Responses include `X-RateLimit-Limit`/`X-RateLimit-Remaining`, and blocked requests include `Retry-After`. Use `RateLimitWithStoreConfig` to customize the key function, prefix, logger or failure mode. A nil `Store` panics at construction unless `AllowNilStore: true` is explicit. The default key is `RemoteAddr`; behind a proxy, configure `ServerConfig.ProxyHeaders`/`TrustedProxies` so the `Proxy` middleware rewrites the client address, otherwise every client shares one bucket.
+
+`AccessLog` redacts sensitive query values (`token`, `api_key`, `password`, `secret`, `code`, …) and writes to stderr when no logger or writer is configured.
 
 Limits can be scoped to a route or group. `RateLimitRoute` isolates the counter with an explicit scope, so each route keeps its own budget per client:
 
@@ -667,7 +669,9 @@ go test -run=^$ -fuzz=FuzzTrieLookup -fuzztime=10s
 
 Included fuzz targets: parameter extraction, RateLimit parser, and trie lookup.
 
-`gofast.NewTestClient(app)` starts a real `httptest.Server` in loopback, keeps cookies between requests, and offers `Get`, `PostJSON`, `PostForm`, `PostMultipart`, `PostMultipartFiles`, `NewRequest`, `Do`, `WebSocket` and `SSE`. The WebSocket client masks frames like a browser, supports text/binary/JSON messages, subprotocols and close codes; the SSE reader returns parsed events and `io.EOF` at the end of the stream.
+`gofast.NewTestClient(app)` starts a real `httptest.Server` in loopback, keeps cookies between requests, and offers `Get`, `PostJSON`, `PutJSON`, `PatchJSON`, `Delete`, `JSON(method, path, body)`, `PostForm`, `PostMultipart`, `PostMultipartFiles`, `NewRequest`, `Do`, `WebSocket` and `SSE`. The WebSocket client masks frames like a browser, supports text/binary/JSON messages, subprotocols and close codes; the SSE reader returns parsed events and `io.EOF` at the end of the stream.
+
+`TestClient` wraps `Handler()`, so it exercises the router stack but not the automatic layers derived from `ServerConfig` (access log, proxy, trusted hosts, body/concurrency limits, server headers). Use `app.HandlerWithConfig(cfg)` when a test needs production parity.
 
 ```go
 client := gofast.NewTestClient(app)

@@ -457,6 +457,14 @@ func (a *App) Handler() http.Handler {
 	return a.handlerWithLogger(slog.Default())
 }
 
+// HandlerWithConfig monta o mesmo stack automático usado por Run (access log,
+// proxy, trusted host, BodyLimit, ConcurrencyLimit, headers e recovery), sem
+// abrir um listener. Use em testes que precisam exercitar essas camadas.
+func (a *App) HandlerWithConfig(cfg ServerConfig) http.Handler {
+	a.healthManager.SetReady(true)
+	return a.buildRunHandler(cfg, resolveServerLogger(cfg))
+}
+
 // handlerWithLogger monta o handler com recovery usando o logger fornecido.
 func (a *App) handlerWithLogger(logger *slog.Logger) http.Handler {
 	a.prepareRouter(a.router)

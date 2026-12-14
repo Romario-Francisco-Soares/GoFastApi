@@ -65,7 +65,31 @@ func (c *TestClient) Get(path string) (*http.Response, error) {
 
 // PostJSON executa uma requisição POST com corpo JSON.
 func (c *TestClient) PostJSON(path string, body []byte) (*http.Response, error) {
-	req, err := c.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+	return c.JSON(http.MethodPost, path, body)
+}
+
+// PutJSON executa uma requisição PUT com corpo JSON.
+func (c *TestClient) PutJSON(path string, body []byte) (*http.Response, error) {
+	return c.JSON(http.MethodPut, path, body)
+}
+
+// PatchJSON executa uma requisição PATCH com corpo JSON.
+func (c *TestClient) PatchJSON(path string, body []byte) (*http.Response, error) {
+	return c.JSON(http.MethodPatch, path, body)
+}
+
+// Delete executa uma requisição DELETE sem corpo.
+func (c *TestClient) Delete(path string) (*http.Response, error) {
+	req, err := c.NewRequest(http.MethodDelete, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	return c.Do(req)
+}
+
+// JSON executa qualquer método HTTP com corpo JSON.
+func (c *TestClient) JSON(method, path string, body []byte) (*http.Response, error) {
+	req, err := c.NewRequest(method, path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}

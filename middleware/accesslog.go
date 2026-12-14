@@ -7,6 +7,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
+	"os"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -25,7 +29,7 @@ func AccessLog(config AccessLogConfig) func(http.Handler) http.Handler {
 	logger := config.Logger
 	if logger == nil {
 		if config.Writer == nil {
-			config.Writer = io.Discard
+			config.Writer = os.Stderr
 		}
 		level := config.Levels
 		if level == 0 {
@@ -76,11 +80,13 @@ func AccessLog(config AccessLogConfig) func(http.Handler) http.Handler {
 				clientIP = ip
 			}
 
-			// Não logar Authorization, Cookie ou bodies por padrão
+			// Não logar Authorization, Cookie ou bodies por padrão. Valores de
+			// query potencialmente sensíveis (tokens, senhas, chaves) são
+			// substituídos por REDACTED.
 			attrs := []any{
 				slog.String("method", r.Method),
 				slog.String("path", r.URL.Path),
-				slog.String("query", r.URL.RawQuery),
+				slog.String("query", redactQuery(r.URL.RawQuery)),
 				slog.Int("status", rw.statusCode),
 				slog.String("duration", duration.String()),
 				slog.String("client_ip", clientIP),
@@ -108,6 +114,48 @@ func AccessLog(config AccessLogConfig) func(http.Handler) http.Handler {
 			logger.Log(r.Context(), level, msg, attrs...)
 		})
 	}
+}
+
+// sensitiveQueryKeys lista parâmetros que nunca devem aparecer no access log.
+var sensitiveQueryKeys = map[string]bool{
+	"token":         true,
+	"access_token":  true,
+	"refresh_token": true,
+	"id_token":      true,
+	"api_key":       true,
+	"apikey":        true,
+	"key":           true,
+	"password":      true,
+	"passwd":        true,
+	"secret":        true,
+	"client_secret": true,
+	"signature":     true,
+	"sig":           true,
+	"code":          true,
+	"auth":          true,
+}
+
+// redactQuery preserva os parâmetros não sensíveis e mascara os demais. A
+// ordenação é estável (url.Values.Encode) para logs previsíveis.
+func redactQuery(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	values, err := url.ParseQuery(raw)
+	if err != nil {
+		return "<invalid>"
+	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		if sensitiveQueryKeys[strings.ToLower(key)] {
+			values[key] = []string{"REDACTED"}
+		}
+	}
+	return values.Encode()
 }
 
 // responseWriterWrapper captura o status code e tamanho da resposta.

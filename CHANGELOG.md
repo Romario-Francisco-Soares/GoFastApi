@@ -9,6 +9,30 @@ menores; mudanças incompatíveis serão sempre destacadas aqui.
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-15
+
+### Adicionado
+
+- `Session.Decode(key, dst)` desserializa o valor armazenado na sessão para um
+  tipo concreto via fronteira JSON, retornando erro para chave ausente, destino
+  incompatível ou valor não codificável. A fronteira JSON da sessão foi
+  documentada no README e em `docs/index.html`.
+
+### Removido
+
+- **Breaking:** removida a API legada de binding (`binding.go`): tipos/funções
+  exportados `Binding`, `CompileBinding` e `BindRequest`, além do container
+  global `diContainerGlobal`. A API era quebrada (panic com handler nil,
+  index out of range com `*Context`, `int` inválido virando `0` silencioso) e
+  não era usada pelo roteador; handlers devem ser registrados via `App`/rotas.
+
+### Corrigido
+
+- Sessão: validação/normalização de configuração agora causa panic direto no
+  startup (`normalizeSessionConfig`) e o branch de erro inalcançável que
+  respondia JSON com `Content-Type: text/plain` foi removido; cookies inválidos
+  ou adulterados continuam sendo ignorados sem falhar a requisição.
+
 ## [0.3.1] - 2026-12-14
 
 Release de correções de contrato e hardening, sem novas dependências. As
@@ -308,7 +332,8 @@ Primeira release pública.
 - `NewTestClient` com cookies, formulários, multipart e requisições cruas.
 - Suíte de testes, fuzz targets e documentação técnica em `docs/index.html`.
 
-[Unreleased]: https://github.com/Romario-Francisco-Soares/GoFastApi/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/Romario-Francisco-Soares/GoFastApi/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/Romario-Francisco-Soares/GoFastApi/releases/tag/v0.3.2
 [0.3.1]: https://github.com/Romario-Francisco-Soares/GoFastApi/releases/tag/v0.3.1
 [0.3.0]: https://github.com/Romario-Francisco-Soares/GoFastApi/releases/tag/v0.3.0
 [0.2.2]: https://github.com/Romario-Francisco-Soares/GoFastApi/releases/tag/v0.2.2

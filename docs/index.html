@@ -241,7 +241,7 @@ func main() {
       <p>A estrutura deste snapshot é um pacote raiz <code>gofast</code> e subpacotes especializados:</p>
       <table><thead><tr><th>Componente</th><th>Arquivos principais</th></tr></thead><tbody>
         <tr><td>Aplicação / runtime</td><td><code>app.go</code>, <code>server.go</code>, <code>supervisor.go</code>, <code>cli.go</code></td></tr>
-        <tr><td>Roteador / context</td><td><code>router.go</code>, <code>context.go</code>, <code>binding.go</code></td></tr>
+        <tr><td>Roteador / context</td><td><code>router.go</code>, <code>context.go</code></td></tr>
         <tr><td>DI / respostas / erros</td><td><code>di.go</code>, <code>response.go</code>, <code>errors.go</code></td></tr>
         <tr><td>Auth / sessão</td><td><code>security.go</code>, <code>session.go</code></td></tr>
         <tr><td>Streaming / tarefas</td><td><code>websocket.go</code>, <code>streaming.go</code>, <code>background.go</code></td></tr>
@@ -458,6 +458,11 @@ api.Use(gofast.ConcurrencyLimit(4))</code></pre>
       <p>A sessão é stateless e armazenada em cookie autenticado/cifrado AES-GCM, limitada em tamanho. Use segredo aleatório e de alta entropia, com no mínimo 32 bytes, fora do repositório; configuração inválida causa panic no startup. Em produção HTTPS, configure Secure/HTTPOnly/SameSite conforme seu modelo de ameaça.</p>
       <p>O cookie carrega um <code>iat</code> validado no servidor: a expiração vale mesmo que o cliente reapresente um cookie antigo, e datas no futuro são rejeitadas. <code>MaxAge</code> negativo usa o padrão de 24h e <code>MaxAge == 0</code> pede um cookie de sessão do navegador (sem <code>Max-Age</code>/<code>Expires</code>), mantendo validade absoluta de 24h no servidor.</p>
       <p><code>Session.Set</code> e <code>Session.Delete</code> retornam <code>error</code> quando o cookie não pôde ser gravado (por exemplo, payload acima de 3.8 KB). A sessão permanece marcada como pendente para que um novo <code>Save()</code> possa tentar novamente em vez de perder dados em silêncio.</p>
+      <p>Os dados da sessão são serializados como JSON dentro do cookie cifrado; por isso, valores compostos lidos por <code>Get</code> voltam como tipos genéricos (<code>map[string]any</code>, <code>[]any</code>, <code>float64</code>). Use <code>Session.Decode(key, &amp;dst)</code> para restaurar explicitamente um valor tipado; ele retorna erro quando a chave não existe ou quando o valor não pode ser codificado/decodificado em <code>dst</code>.</p>
+      <pre><button class="copy">Copiar</button><code>var profile Profile
+if err := ctx.Session().Decode("profile", &amp;profile); err != nil {
+    return nil, err
+}</code></pre>
       <h3>Autenticação</h3>
       <p>O pacote raiz fornece <code>APIKey</code> (header/query/cookie), <code>HTTPBearer</code>, <code>HTTPBasic</code>, <code>OAuth2Bearer</code>, <code>JWTAuth</code> e <code>OAuth2PasswordBearer</code>. <code>JWTAuth</code>/<code>OAuth2PasswordBearer</code> validam tokens JWT internamente; os demais aceitam callbacks de validação. Os dados do usuário autenticado ficam em <code>ctx.Principal()</code>; quando o token é JWT, as claims validadas ficam em <code>ctx.JWTClaims()</code>.</p>
       <pre><button class="copy">Copiar</button><code>app.Use(gofast.APIKey(gofast.APIKeyConfig{
@@ -855,7 +860,7 @@ defer reloader.Stop()</code></pre>
 go install github.com/Romario-Francisco-Soares/GoFastApi/cmd/server@latest
 
 # o binário instalado se chama "server"
-server version   # GoFastAPI v0.3.1</code></pre>
+server version   # GoFastAPI v0.3.2</code></pre>
       <h3>Automação de release</h3>
       <ul>
         <li><strong>Tag <code>vX.Y.Z</code></strong> dispara o workflow de release, que confere a tag contra <code>version.go</code>, roda testes e <code>go vet</code>.</li>

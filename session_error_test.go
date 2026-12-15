@@ -13,10 +13,7 @@ const testSessionSecret = "0123456789abcdef0123456789abcdef"
 func newTestSession(t *testing.T, cfg SessionConfig) (*Session, *httptest.ResponseRecorder) {
 	t.Helper()
 	rec := httptest.NewRecorder()
-	s, err := newCookieSession(httptest.NewRequest(http.MethodGet, "/", nil), rec, cfg)
-	if err != nil {
-		t.Fatalf("newCookieSession: %v", err)
-	}
+	s := newCookieSession(httptest.NewRequest(http.MethodGet, "/", nil), rec, cfg)
 	return s, rec
 }
 

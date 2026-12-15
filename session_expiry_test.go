@@ -17,10 +17,7 @@ func TestSessionExpiresServerSide(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	s, err := newCookieSession(req, rec, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := newCookieSession(req, rec, cfg)
 	if err := s.Set("user", "alice"); err != nil {
 		t.Fatal(err)
 	}
@@ -37,10 +34,7 @@ func TestSessionExpiresServerSide(t *testing.T) {
 	// Ainda dentro da validade: a sessÃ£o Ã© restaurada.
 	req2 := httptest.NewRequest(http.MethodGet, "/", nil)
 	req2.AddCookie(cookie)
-	s2, err := newCookieSession(req2, httptest.NewRecorder(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s2 := newCookieSession(req2, httptest.NewRecorder(), cfg)
 	if got, ok := s2.Get("user"); !ok || got != "alice" {
 		t.Fatalf("session not restored: %v %v", got, ok)
 	}
@@ -49,10 +43,7 @@ func TestSessionExpiresServerSide(t *testing.T) {
 	time.Sleep(120 * time.Millisecond)
 	req3 := httptest.NewRequest(http.MethodGet, "/", nil)
 	req3.AddCookie(cookie)
-	s3, err := newCookieSession(req3, httptest.NewRecorder(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s3 := newCookieSession(req3, httptest.NewRecorder(), cfg)
 	if _, ok := s3.Get("user"); ok {
 		t.Fatal("expired session must not be restored")
 	}
@@ -65,10 +56,7 @@ func TestSessionRoundTripWithIssuedAt(t *testing.T) {
 		MaxAge:     time.Hour,
 	}
 	rec := httptest.NewRecorder()
-	s, err := newCookieSession(httptest.NewRequest(http.MethodGet, "/", nil), rec, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := newCookieSession(httptest.NewRequest(http.MethodGet, "/", nil), rec, cfg)
 	s.data = map[string]any{"user": "alice"}
 	s.dirty = true
 	if err := s.saveCookie(); err != nil {
@@ -81,10 +69,7 @@ func TestSessionRoundTripWithIssuedAt(t *testing.T) {
 	}
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	req.AddCookie(cookies[0])
-	s2, err := newCookieSession(req, httptest.NewRecorder(), cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s2 := newCookieSession(req, httptest.NewRecorder(), cfg)
 	if got, ok := s2.Get("user"); !ok || got != "alice" {
 		t.Fatalf("valid session not restored: %v %v", got, ok)
 	}

@@ -593,6 +593,29 @@ func (s *Session) GetString(key, def string) string {
 	return def
 }
 
+// Decode desserializa o valor armazenado em key para dst, que deve ser um
+// ponteiro. A sessão é persistida como JSON no cookie, então valores
+// compostos voltam como tipos genéricos (map[string]any, []any, float64);
+// Decode aplica a fronteira JSON explicitamente e restaura o tipo desejado.
+// Retorna erro quando a chave não existe, o valor não pode ser codificado ou
+// não pode ser decodificado em dst.
+func (s *Session) Decode(key string, dst any) error {
+	s.mu.RLock()
+	v, ok := s.data[key]
+	s.mu.RUnlock()
+	if !ok {
+		return fmt.Errorf("session: key %q not found", key)
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Errorf("session: encode %q: %w", key, err)
+	}
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return fmt.Errorf("session: decode %q: %w", key, err)
+	}
+	return nil
+}
+
 // Set define um valor na sessão e persiste o cookie. Um erro indica que a
 // alteração ficou apenas em memória e não foi enviada ao cliente; nesse caso a
 // sessão continua marcada como pendente para uma nova tentativa em Save.

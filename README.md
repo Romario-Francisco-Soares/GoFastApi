@@ -41,7 +41,7 @@ To run the example server:
 go install github.com/Romario-Francisco-Soares/GoFastApi/cmd/server@latest
 ```
 
-The current release is `v0.3.1`. Pin a version in production with `@v0.3.x`.
+The current release is `v0.3.2`. Pin a version in production with `@v0.3.x`.
 
 ---
 
@@ -308,6 +308,15 @@ app.Use(gofast.HTTPBearer(gofast.BearerConfig{
 ```
 
 `MaxAge` negative uses the 24h default; `MaxAge == 0` requests a browser-session cookie (no `Max-Age`/`Expires`) while the server still enforces a 24h absolute lifetime. `Session.Set` and `Session.Delete` return an error when the cookie cannot be written (for example, payload above 3.8 KB); the session remains dirty so a later `Save()` can retry.
+
+Session data is serialized as JSON inside the encrypted cookie, so compound values read with `Get` come back as generic types (`map[string]any`, `[]any`, `float64`). Use `Session.Decode(key, &dst)` to restore a typed value explicitly; it returns an error when the key is missing or the stored value cannot be encoded/decoded into `dst`.
+
+```go
+var profile Profile
+if err := ctx.Session().Decode("profile", &profile); err != nil {
+    return nil, err
+}
+```
 
 JWT is dependency-free and supports HS256/384/512 and RS256/384/512, including signature, `exp`, `nbf`, `iss` and `aud` validation, scopes and extra claims. Use `SignJWT`/`ParseJWT` to issue and validate tokens, and `ParseRSAPrivateKeyPEM`/`ParseRSAPublicKeyPEM` for RSA keys.
 

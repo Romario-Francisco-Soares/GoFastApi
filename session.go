@@ -46,11 +46,12 @@ type sessionPayload struct {
 	IssuedAt int64          `json:"iat"`
 }
 
-// normalizeSessionConfig valida a configuração no startup e normaliza os
-// valores derivados. Retorna erro para que o middleware possa falhar cedo.
-func normalizeSessionConfig(cfg SessionConfig) (SessionConfig, error) {
+// normalizeSessionConfig valida a configuração e normaliza os valores
+// derivados. Segredo curto causa panic no startup; cookies inválidos são
+// ignorados na leitura.
+func normalizeSessionConfig(cfg SessionConfig) SessionConfig {
 	if len(cfg.Secret) < minSessionSecret {
-		return cfg, fmt.Errorf("session secret must contain at least %d bytes (got %d)", minSessionSecret, len(cfg.Secret))
+		panic(fmt.Sprintf("gofast: session secret must contain at least %d bytes (got %d)", minSessionSecret, len(cfg.Secret)))
 	}
 	if cfg.CookieName == "" {
 		cfg.CookieName = "gofast_session"
@@ -61,39 +62,27 @@ func normalizeSessionConfig(cfg SessionConfig) (SessionConfig, error) {
 	if cfg.MaxAge < 0 {
 		cfg.MaxAge = defaultSessionTTL
 	}
-	return cfg, nil
+	return cfg
 }
 
 // SessionMiddleware carrega e disponibiliza uma sessão criptografada por cookie.
 // O segredo deve ser estável, aleatório, mantido fora do código-fonte e ter ao
 // menos 32 bytes. Configuração inválida causa panic no startup.
 func SessionMiddleware(cfg SessionConfig) Middleware {
-	normalized, err := normalizeSessionConfig(cfg)
-	if err != nil {
-		panic("gofast: " + err.Error())
-	}
-	cfg = normalized
+	cfg = normalizeSessionConfig(cfg)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			session, err := newCookieSession(r, w, cfg)
-			if err != nil {
-				// A configuração já foi validada no startup; este caminho cobre
-				// apenas falhas inesperadas ao ler o cookie.
-				http.Error(w, `{"error":"session unavailable"}`, http.StatusInternalServerError)
-				return
-			}
+			session := newCookieSession(r, w, cfg)
 			ctx := context.WithValue(r.Context(), sessionContextKey{}, session)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }
 
-// newCookieSession validates the secret and decrypts an existing session cookie.
-func newCookieSession(r *http.Request, w http.ResponseWriter, cfg SessionConfig) (*Session, error) {
-	cfg, err := normalizeSessionConfig(cfg)
-	if err != nil {
-		return nil, err
-	}
+// newCookieSession normaliza a configuração e decifra o cookie de sessão
+// existente. Cookies inválidos, adulterados ou expirados são ignorados.
+func newCookieSession(r *http.Request, w http.ResponseWriter, cfg SessionConfig) *Session {
+	cfg = normalizeSessionConfig(cfg)
 	ttl := cfg.MaxAge
 	if ttl <= 0 {
 		ttl = defaultSessionTTL
@@ -106,7 +95,7 @@ func newCookieSession(r *http.Request, w http.ResponseWriter, cfg SessionConfig)
 			s.data = make(map[string]any)
 		}
 	}
-	return s, nil
+	return s
 }
 
 func (s *Session) decode(value string) error {
